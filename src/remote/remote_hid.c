@@ -21,6 +21,9 @@
 #include <zmk/endpoints.h>
 #include <zmk/events/keycode_state_changed.h>
 #include <zmk/hid.h>
+#if IS_ENABLED(CONFIG_ZMK_POINTING_SMOOTH_SCROLLING)
+#include <zmk/pointing/resolution_multipliers.h>
+#endif
 
 #include <nexus/action.h>
 #include <nexus/status.h>
@@ -322,6 +325,17 @@ static void send_mouse(uint8_t buttons, int32_t x, int32_t y, int32_t wheel,
 		zmk_hid_mouse_buttons_release(changed & g_btn_sent);
 	}
 	g_btn_sent = buttons;
+
+#if IS_ENABLED(CONFIG_ZMK_POINTING_SMOOTH_SCROLLING)
+	/* The phone sends whole notches; with smooth scrolling the report is
+	 * in the host's fraction of one (16 on Windows and Linux). Turned on
+	 * in a config for the NEXUS Touchpad's glide. */
+	struct zmk_pointing_resolution_multipliers res =
+		zmk_pointing_resolution_multipliers_get_current_profile();
+
+	wheel *= res.wheel + 1;
+	hwheel *= res.hor_wheel + 1;
+#endif
 
 	/* A sum can outgrow one report; send it in as many as it takes. */
 	while (pending || x || y || wheel || hwheel) {

@@ -904,6 +904,20 @@ static enum bt_security_err pairing_accept(struct bt_conn *conn,
 {
 	ARG_UNUSED(feat);
 
+	/*
+	 * Only for links the dongle is the peripheral of: phones and hosts.
+	 * On its own peripherals (the keyboard halves, the NEXUS Touchpad as a
+	 * third one) the dongle is the central and ZMK pairs them itself. This
+	 * callback is the whole Bluetooth stack's, not the phone's alone, and
+	 * it used to refuse those too whenever the phone window was shut: the
+	 * halves were paired before Remote Input existed, but a new peripheral
+	 * could never pair - the touchpad cycled between connected and "Ready
+	 * to pair", with no pointer.
+	 */
+	if (!is_peripheral_link(conn)) {
+		return BT_SECURITY_ERR_SUCCESS;
+	}
+
 	const bt_addr_le_t *addr = bt_conn_get_dst(conn);
 
 	if (!pair_open()) {
@@ -959,8 +973,10 @@ static void passkey_gone(void)
 
 static void pairing_cancel(struct bt_conn *conn)
 {
-	ARG_UNUSED(conn);
-
+	/* A split peripheral's pairing is not the phone's business. */
+	if (!is_peripheral_link(conn)) {
+		return;
+	}
 	passkey_gone();
 }
 

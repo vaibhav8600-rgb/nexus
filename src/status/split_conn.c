@@ -24,9 +24,11 @@
 
 #include <nexus/sound.h>
 #include <nexus/status.h>
+#include <zephyr/bluetooth/bluetooth.h>
 #include <zephyr/bluetooth/conn.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
+#include <zmk/ble.h>
 
 #include "../nexus_priv.h"
 
@@ -87,6 +89,25 @@ static int slot_for(const bt_addr_le_t *addr)
 	return -1;
 }
 
+/*
+ * A peripheral past the two halves: the NEXUS Touchpad, or anything else a
+ * dongle built with CONFIG_ZMK_SPLIT_BLE_CENTRAL_PERIPHERALS above 2 takes.
+ * ZMK numbers peripherals by pairing order and keeps it in settings, and
+ * the halves pair first, so its number tells: 0 and 1 are halves. Asking
+ * is free for a peripheral ZMK already connected (its address is stored,
+ * the call only looks it up). Without this the slot_for() fallback below
+ * would hand a touchpad a half's slot whenever that half was down.
+ */
+static bool is_extra_peripheral(const bt_addr_le_t *addr)
+{
+#if defined(CONFIG_ZMK_SPLIT_BLE_CENTRAL_PERIPHERALS) && CONFIG_ZMK_SPLIT_BLE_CENTRAL_PERIPHERALS > 2
+	return zmk_ble_put_peripheral_addr(addr) >= 2;
+#else
+	ARG_UNUSED(addr);
+	return false;
+#endif
+}
+
 /* True when this link is one of the keyboard halves rather than the host. */
 static bool is_peripheral_half(struct bt_conn *conn)
 {
@@ -134,6 +155,10 @@ static void on_connected(struct bt_conn *conn, uint8_t err)
 			LOG_DBG("ignoring connection: not a peripheral half");
 			return;
 		}
+		if (is_extra_peripheral(addr)) {
+			LOG_DBG("ignoring connection: a peripheral past the halves");
+			return;
+		}
 		slot = slot_for(addr);
 	}
 
@@ -152,7 +177,7 @@ static void on_disconnected(struct bt_conn *conn, uint8_t reason)
 	int slot = known_slot(addr);
 
 	if (slot < 0) {
-		if (!is_peripheral_half(conn)) {
+		if (!is_peripheral_half(conn) || is_extra_peripheral(addr)) {
 			return;
 		}
 		slot = slot_for(addr);
@@ -165,7 +190,88 @@ static void on_disconnected(struct bt_conn *conn, uint8_t reason)
 	}
 }
 
+#if NEXUS_THIRD_PERIPHERAL
+/*
+ * A stale bond for the third peripheral, forgotten so it can pair again.
+ *
+ * The NEXUS Touchpad loses its keys whenever it is reset or moved between its
+ * standalone and dongle firmware. This dongle then still holds the old bond:
+ * every connection asks for encryption with a key the touchpad no longer has,
+ * fails with "PIN or key missing", drops, and comes straight back - the
+ * touchpad cycles between connected and "Ready to pair", its movement never
+ * arrives (that characteristic needs encryption), and with no bond it
+ * advertises openly to every computer around. ZMK has no way out but a
+ * settings_reset here, which unpairs the halves and phones too.
+ *
+ * So for the third peripheral only, the dongle drops its own half of the bond
+ * and ZMK pairs it afresh on the next connect (its address slot is kept, so
+ * it stays number 2). The halves keep ZMK's stricter rule. The cost is that a
+ * device spoofing the touchpad's address could pair in its place; it is a
+ * pointer on a desk dongle, and the same is true of any freshly reset one.
+ *
+ * bt_unpair() disconnects, so it runs from a work item, not from inside the
+ * Bluetooth callback that reported the failure.
+ */
+static bt_addr_le_t g_stale;
+
+static void forget_stale_fn(struct k_work *work)
+{
+	ARG_UNUSED(work);
+
+	int err = bt_unpair(BT_ID_DEFAULT, &g_stale);
+
+	LOG_INF("third peripheral lost its keys: stale bond dropped (%d), pairing again", err);
+}
+
+static K_WORK_DEFINE(g_forget_stale, forget_stale_fn);
+
+static void on_security_changed(struct bt_conn *conn, bt_security_t level,
+				enum bt_security_err err)
+{
+	ARG_UNUSED(level);
+
+	const bt_addr_le_t *addr = bt_conn_get_dst(conn);
+
+	if (err == BT_SECURITY_ERR_PIN_OR_KEY_MISSING && is_peripheral_half(conn) &&
+	    is_extra_peripheral(addr)) {
+		bt_addr_le_copy(&g_stale, addr);
+		k_work_submit(&g_forget_stale);
+	}
+}
+#endif
+
+/*
+ * Split links keep the timing this dongle's config chose.
+ *
+ * ZMK connects each peripheral with CONFIG_ZMK_SPLIT_BLE_PREF_INT/_TIMEOUT,
+ * but a few seconds later every peripheral asks for its own preference (ZMK's
+ * default 7.5-15 ms, 4 s), and Zephyr grants it - so those settings only held
+ * for the first moments of a link. With a third peripheral, three links at
+ * 7.5 ms plus the computer and the scanning crowded the radio: the touchpad's
+ * link kept timing out, and the computer's Bluetooth link dropped every few
+ * minutes. Requests are now held to at least the configured interval and
+ * timeout. With ZMK's defaults (7.5 ms, 4 s) that changes nothing.
+ */
+static bool on_le_param_req(struct bt_conn *conn, struct bt_le_conn_param *param)
+{
+#if defined(CONFIG_ZMK_SPLIT_BLE_PREF_INT) && defined(CONFIG_ZMK_SPLIT_BLE_PREF_TIMEOUT)
+	if (is_peripheral_half(conn)) {
+		param->interval_min = MAX(param->interval_min, CONFIG_ZMK_SPLIT_BLE_PREF_INT);
+		param->interval_max = MAX(param->interval_max, param->interval_min);
+		param->timeout = MAX(param->timeout, CONFIG_ZMK_SPLIT_BLE_PREF_TIMEOUT);
+	}
+#else
+	ARG_UNUSED(conn);
+	ARG_UNUSED(param);
+#endif
+	return true;
+}
+
 BT_CONN_CB_DEFINE(nexus_split_conn) = {
 	.connected = on_connected,
 	.disconnected = on_disconnected,
+	.le_param_req = on_le_param_req,
+#if NEXUS_THIRD_PERIPHERAL
+	.security_changed = on_security_changed,
+#endif
 };
