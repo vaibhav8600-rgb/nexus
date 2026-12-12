@@ -68,7 +68,30 @@ static void seed_work(struct k_work *work)
 	nexus_status_ready();
 	nexus_status_seed();
 }
-static K_WORK_DELAYABLE_DEFINE(g_seed, seed_work);
+static K_WORK_DEFINE(g_seed, seed_work);
+
+/*
+ * Hands the seed to NEXUS's queue once that queue is running, retrying until
+ * it is. It used to be a 500 ms delayed item put straight on the display
+ * queue; a delayed item that comes due before its queue has started is
+ * dropped without a word, and then nexus_status_ready() never ran. Nothing
+ * else notices: the screens still paint (they are scheduled later), but no
+ * status change ever reaches them - layer, modifiers, WPM and batteries stay
+ * frozen at their boot values until a restart that happens to win the race.
+ * A dongle with more to load at boot (a third peripheral, more bonds) lost
+ * it every time. This runs on the system work queue, which is always up.
+ */
+static void seed_kick(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(g_seed_kick, seed_kick);
+
+static void seed_kick(struct k_work *work)
+{
+	ARG_UNUSED(work);
+
+	if (k_work_submit_to_queue(nexus_workq(), &g_seed) < 0) {
+		k_work_schedule(&g_seed_kick, K_MSEC(100)); /* not running yet */
+	}
+}
 
 static int nexus_init(void)
 {
@@ -107,7 +130,7 @@ static int nexus_init(void)
 #endif
 
 	nexus_status_init();
-	k_work_schedule_for_queue(nexus_workq(), &g_seed, K_MSEC(500));
+	k_work_schedule(&g_seed_kick, K_MSEC(500));
 
 	return 0;
 }
