@@ -240,9 +240,37 @@ static void on_security_changed(struct bt_conn *conn, bt_security_t level,
 }
 #endif
 
+/*
+ * Split links keep the timing this dongle's config chose.
+ *
+ * ZMK connects each peripheral with CONFIG_ZMK_SPLIT_BLE_PREF_INT/_TIMEOUT,
+ * but a few seconds later every peripheral asks for its own preference (ZMK's
+ * default 7.5-15 ms, 4 s), and Zephyr grants it - so those settings only held
+ * for the first moments of a link. With a third peripheral, three links at
+ * 7.5 ms plus the computer and the scanning crowded the radio: the touchpad's
+ * link kept timing out, and the computer's Bluetooth link dropped every few
+ * minutes. Requests are now held to at least the configured interval and
+ * timeout. With ZMK's defaults (7.5 ms, 4 s) that changes nothing.
+ */
+static bool on_le_param_req(struct bt_conn *conn, struct bt_le_conn_param *param)
+{
+#if defined(CONFIG_ZMK_SPLIT_BLE_PREF_INT) && defined(CONFIG_ZMK_SPLIT_BLE_PREF_TIMEOUT)
+	if (is_peripheral_half(conn)) {
+		param->interval_min = MAX(param->interval_min, CONFIG_ZMK_SPLIT_BLE_PREF_INT);
+		param->interval_max = MAX(param->interval_max, param->interval_min);
+		param->timeout = MAX(param->timeout, CONFIG_ZMK_SPLIT_BLE_PREF_TIMEOUT);
+	}
+#else
+	ARG_UNUSED(conn);
+	ARG_UNUSED(param);
+#endif
+	return true;
+}
+
 BT_CONN_CB_DEFINE(nexus_split_conn) = {
 	.connected = on_connected,
 	.disconnected = on_disconnected,
+	.le_param_req = on_le_param_req,
 #if NEXUS_THIRD_PERIPHERAL
 	.security_changed = on_security_changed,
 #endif
