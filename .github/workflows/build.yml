@@ -34,6 +34,16 @@ jobs:
             shield: nexus_dongle nexus_dongle_demo
             snippet: studio-rpc-usb-uart
             extra: -DCONFIG_NEXUS_REMOTE_INPUT=y
+          # Remote Input with smooth scrolling, as a dongle with the NEXUS
+          # Touchpad as a third peripheral builds it: the phone's notches are
+          # scaled to the host's fraction of one.
+          - name: nexus_dongle_remote_smooth
+            board: nice_nano@2.0.0//zmk
+            shield: nexus_dongle nexus_dongle_demo
+            snippet: studio-rpc-usb-uart
+            extra: >-
+              -DCONFIG_NEXUS_REMOTE_INPUT=y
+              -DCONFIG_ZMK_POINTING_SMOOTH_SCROLLING=y
           # The host link over its USB serial port, as a real config sets it
           # up: Studio's port and the companion's side by side. The link
           # needs a devicetree node the module does not ship, so CI supplies

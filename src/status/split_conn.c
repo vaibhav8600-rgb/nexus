@@ -27,6 +27,7 @@
 #include <zephyr/bluetooth/conn.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
+#include <zmk/ble.h>
 
 #include "../nexus_priv.h"
 
@@ -87,6 +88,25 @@ static int slot_for(const bt_addr_le_t *addr)
 	return -1;
 }
 
+/*
+ * A peripheral past the two halves: the NEXUS Touchpad, or anything else a
+ * dongle built with CONFIG_ZMK_SPLIT_BLE_CENTRAL_PERIPHERALS above 2 takes.
+ * ZMK numbers peripherals by pairing order and keeps it in settings, and
+ * the halves pair first, so its number tells: 0 and 1 are halves. Asking
+ * is free for a peripheral ZMK already connected (its address is stored,
+ * the call only looks it up). Without this the slot_for() fallback below
+ * would hand a touchpad a half's slot whenever that half was down.
+ */
+static bool is_extra_peripheral(const bt_addr_le_t *addr)
+{
+#if defined(CONFIG_ZMK_SPLIT_BLE_CENTRAL_PERIPHERALS) && CONFIG_ZMK_SPLIT_BLE_CENTRAL_PERIPHERALS > 2
+	return zmk_ble_put_peripheral_addr(addr) >= 2;
+#else
+	ARG_UNUSED(addr);
+	return false;
+#endif
+}
+
 /* True when this link is one of the keyboard halves rather than the host. */
 static bool is_peripheral_half(struct bt_conn *conn)
 {
@@ -134,6 +154,10 @@ static void on_connected(struct bt_conn *conn, uint8_t err)
 			LOG_DBG("ignoring connection: not a peripheral half");
 			return;
 		}
+		if (is_extra_peripheral(addr)) {
+			LOG_DBG("ignoring connection: a peripheral past the halves");
+			return;
+		}
 		slot = slot_for(addr);
 	}
 
@@ -152,7 +176,7 @@ static void on_disconnected(struct bt_conn *conn, uint8_t reason)
 	int slot = known_slot(addr);
 
 	if (slot < 0) {
-		if (!is_peripheral_half(conn)) {
+		if (!is_peripheral_half(conn) || is_extra_peripheral(addr)) {
 			return;
 		}
 		slot = slot_for(addr);
