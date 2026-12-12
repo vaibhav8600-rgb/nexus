@@ -820,13 +820,14 @@ static void v_batteries(char *out, size_t len)
 	const struct nexus_status *st = nexus_status_get();
 	struct buf b = buf_init(out, len);
 
+	/* Left to right as on the desk: the touchpad between the halves. */
 	put_batt(&b, st->battery_left);
-	put(&b, "/");
-	put_batt(&b, st->battery_right);
 	if (NEXUS_THIRD_PERIPHERAL) {
 		put(&b, "/");
 		put_batt(&b, st->battery_pad);
 	}
+	put(&b, "/");
+	put_batt(&b, st->battery_right);
 }
 
 static void v_memory(char *out, size_t len)

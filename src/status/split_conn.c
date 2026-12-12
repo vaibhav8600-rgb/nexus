@@ -24,6 +24,7 @@
 
 #include <nexus/sound.h>
 #include <nexus/status.h>
+#include <zephyr/bluetooth/bluetooth.h>
 #include <zephyr/bluetooth/conn.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
@@ -189,7 +190,60 @@ static void on_disconnected(struct bt_conn *conn, uint8_t reason)
 	}
 }
 
+#if NEXUS_THIRD_PERIPHERAL
+/*
+ * A stale bond for the third peripheral, forgotten so it can pair again.
+ *
+ * The NEXUS Touchpad loses its keys whenever it is reset or moved between its
+ * standalone and dongle firmware. This dongle then still holds the old bond:
+ * every connection asks for encryption with a key the touchpad no longer has,
+ * fails with "PIN or key missing", drops, and comes straight back - the
+ * touchpad cycles between connected and "Ready to pair", its movement never
+ * arrives (that characteristic needs encryption), and with no bond it
+ * advertises openly to every computer around. ZMK has no way out but a
+ * settings_reset here, which unpairs the halves and phones too.
+ *
+ * So for the third peripheral only, the dongle drops its own half of the bond
+ * and ZMK pairs it afresh on the next connect (its address slot is kept, so
+ * it stays number 2). The halves keep ZMK's stricter rule. The cost is that a
+ * device spoofing the touchpad's address could pair in its place; it is a
+ * pointer on a desk dongle, and the same is true of any freshly reset one.
+ *
+ * bt_unpair() disconnects, so it runs from a work item, not from inside the
+ * Bluetooth callback that reported the failure.
+ */
+static bt_addr_le_t g_stale;
+
+static void forget_stale_fn(struct k_work *work)
+{
+	ARG_UNUSED(work);
+
+	int err = bt_unpair(BT_ID_DEFAULT, &g_stale);
+
+	LOG_INF("third peripheral lost its keys: stale bond dropped (%d), pairing again", err);
+}
+
+static K_WORK_DEFINE(g_forget_stale, forget_stale_fn);
+
+static void on_security_changed(struct bt_conn *conn, bt_security_t level,
+				enum bt_security_err err)
+{
+	ARG_UNUSED(level);
+
+	const bt_addr_le_t *addr = bt_conn_get_dst(conn);
+
+	if (err == BT_SECURITY_ERR_PIN_OR_KEY_MISSING && is_peripheral_half(conn) &&
+	    is_extra_peripheral(addr)) {
+		bt_addr_le_copy(&g_stale, addr);
+		k_work_submit(&g_forget_stale);
+	}
+}
+#endif
+
 BT_CONN_CB_DEFINE(nexus_split_conn) = {
 	.connected = on_connected,
 	.disconnected = on_disconnected,
+#if NEXUS_THIRD_PERIPHERAL
+	.security_changed = on_security_changed,
+#endif
 };

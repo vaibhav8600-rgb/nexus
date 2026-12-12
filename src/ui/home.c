@@ -640,10 +640,12 @@ static void home_draw(void)
 	}
 	if (gfx_hits(BAT_Y, BAT_H)) {
 		if (NEXUS_THIRD_PERIPHERAL) {
+			/* As they sit on the desk: the touchpad between the
+			 * halves. */
 			draw_battery(BAT3_X(0), BAT3_W, "LEFT", st->battery_left);
-			draw_battery(BAT3_X(1), BAT3_W, "RIGHT", st->battery_right);
-			draw_battery(BAT3_X(2), GFX_W - NEXUS_PAD - BAT3_X(2), "PAD",
-				     st->battery_pad);
+			draw_battery(BAT3_X(1), BAT3_W, "PAD", st->battery_pad);
+			draw_battery(BAT3_X(2), GFX_W - NEXUS_PAD - BAT3_X(2), "RIGHT",
+				     st->battery_right);
 		} else {
 			draw_battery(COL_L, COL_W, "LEFT", st->battery_left);
 			draw_battery(COL_R, COL_RW, "RIGHT", st->battery_right);
