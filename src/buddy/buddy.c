@@ -552,6 +552,9 @@ static uint8_t lowest_battery(const struct nexus_status *st)
 	if (st->battery_right <= 100 && st->battery_right < lo) {
 		lo = st->battery_right;
 	}
+	if (NEXUS_THIRD_PERIPHERAL && st->battery_pad <= 100 && st->battery_pad < lo) {
+		lo = st->battery_pad;
+	}
 	return lo;
 }
 

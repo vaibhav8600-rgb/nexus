@@ -823,6 +823,10 @@ static void v_batteries(char *out, size_t len)
 	put_batt(&b, st->battery_left);
 	put(&b, "/");
 	put_batt(&b, st->battery_right);
+	if (NEXUS_THIRD_PERIPHERAL) {
+		put(&b, "/");
+		put_batt(&b, st->battery_pad);
+	}
 }
 
 static void v_memory(char *out, size_t len)

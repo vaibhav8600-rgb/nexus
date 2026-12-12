@@ -570,11 +570,21 @@ static void draw_wpm(const struct nexus_status *st)
 		 NEXUS_TXT_BIG, t->accent, GFX_OPAQUE);
 }
 
+/*
+ * With a third peripheral (the NEXUS Touchpad) the row holds three cards,
+ * a third narrower each, so the number drops from NEXUS_TXT_BIG to
+ * NEXUS_TXT_VALUE and the % sign goes small, and only where it fits.
+ */
+#define BAT3_W ((NEXUS_CONTENT_W - 2 * NEXUS_GAP) / 3)  /* 69 */
+#define BAT3_X(i) (COL_L + (i) * (BAT3_W + NEXUS_GAP))
+
 static void draw_battery(int x, int w, const char *label, uint8_t pct)
 {
 	const struct nexus_theme *t = nexus_theme();
 	char buf[8];
 	bool known = (pct != NEXUS_BATTERY_UNKNOWN && pct <= 100);
+	int size = NEXUS_THIRD_PERIPHERAL ? NEXUS_TXT_VALUE : NEXUS_TXT_BIG;
+	int pct_size = NEXUS_THIRD_PERIPHERAL ? NEXUS_TXT_CAPTION : NEXUS_TXT_BODY;
 
 	nexus_draw_card(x, BAT_Y, w, BAT_H);
 	nexus_draw_caption(x + INNER, BAT_Y + 7, label);
@@ -589,14 +599,15 @@ static void draw_battery(int x, int w, const char *label, uint8_t pct)
 		buf[2] = '\0';
 	}
 
-	gfx_text(x + INNER, BAT_Y + 19, buf, NEXUS_TXT_BIG,
+	gfx_text(x + INNER, BAT_Y + 19, buf, size,
 		 known ? t->value : t->muted, GFX_OPAQUE);
 
-	if (known) {
-		gfx_text(x + INNER + gfx_text_w(buf, NEXUS_TXT_BIG) + 4,
-			 BAT_Y + 19 + gfx_text_h(NEXUS_TXT_BIG) -
-				 gfx_text_h(NEXUS_TXT_BODY),
-			 "%", NEXUS_TXT_BODY, t->caption, GFX_OPAQUE);
+	int pct_x = x + INNER + gfx_text_w(buf, size) + 4;
+
+	if (known && pct_x + gfx_text_w("%", pct_size) <= x + w - INNER) {
+		gfx_text(pct_x,
+			 BAT_Y + 19 + gfx_text_h(size) - gfx_text_h(pct_size),
+			 "%", pct_size, t->caption, GFX_OPAQUE);
 	}
 
 	nexus_draw_meter(x + INNER, BAT_Y + BAT_H - 11, w - 2 * INNER, 8,
@@ -628,8 +639,15 @@ static void home_draw(void)
 		draw_wpm(st);
 	}
 	if (gfx_hits(BAT_Y, BAT_H)) {
-		draw_battery(COL_L, COL_W, "LEFT", st->battery_left);
-		draw_battery(COL_R, COL_RW, "RIGHT", st->battery_right);
+		if (NEXUS_THIRD_PERIPHERAL) {
+			draw_battery(BAT3_X(0), BAT3_W, "LEFT", st->battery_left);
+			draw_battery(BAT3_X(1), BAT3_W, "RIGHT", st->battery_right);
+			draw_battery(BAT3_X(2), GFX_W - NEXUS_PAD - BAT3_X(2), "PAD",
+				     st->battery_pad);
+		} else {
+			draw_battery(COL_L, COL_W, "LEFT", st->battery_left);
+			draw_battery(COL_R, COL_RW, "RIGHT", st->battery_right);
+		}
 	}
 }
 

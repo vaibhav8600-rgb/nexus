@@ -31,6 +31,7 @@ static struct nexus_status g_status = {
 	.user_active = true,
 	.battery_left = NEXUS_BATTERY_UNKNOWN,
 	.battery_right = NEXUS_BATTERY_UNKNOWN,
+	.battery_pad = NEXUS_BATTERY_UNKNOWN,
 	.battery_dongle = NEXUS_BATTERY_UNKNOWN,
 };
 
@@ -197,9 +198,18 @@ void nexus_status_mark(uint32_t changed)
 
 void nexus_status_peripheral_battery(uint8_t source, uint8_t level)
 {
+	if (source == 2 && NEXUS_THIRD_PERIPHERAL) {
+		/* The touchpad: a card of its own, no link chirps (those are
+		 * the halves'). Kept when it sleeps, as a half's is. */
+		if (g_status.battery_pad != level) {
+			g_status.battery_pad = level;
+			nexus_status_mark(NEXUS_STATUS_BATTERY);
+		}
+		return;
+	}
 	if (source > 1) {
-		/* ponytail: two halves is the only split topology NEXUS renders.
-		 * Widen g_seen[]/the dashboard grid if a 3+ piece board shows up. */
+		/* ponytail: two halves and one optional third peripheral is the
+		 * topology NEXUS renders; a fourth is ignored. */
 		return;
 	}
 

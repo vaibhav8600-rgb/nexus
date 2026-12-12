@@ -20,6 +20,19 @@ extern "C" {
 /** Battery / peripheral level is unknown - render "--", never "0" (Sec. 26). */
 #define NEXUS_BATTERY_UNKNOWN 0xFF
 
+/*
+ * A third split peripheral past the two halves, such as the NEXUS Touchpad:
+ * a dongle built with CONFIG_ZMK_SPLIT_BLE_CENTRAL_PERIPHERALS above 2. ZMK
+ * numbers peripherals by pairing order and the halves pair first, so it is
+ * number 2. The dashboard then gives it a battery card of its own (PAD).
+ */
+#if defined(CONFIG_ZMK_SPLIT_BLE_CENTRAL_PERIPHERALS) && \
+	CONFIG_ZMK_SPLIT_BLE_CENTRAL_PERIPHERALS > 2
+#define NEXUS_THIRD_PERIPHERAL 1
+#else
+#define NEXUS_THIRD_PERIPHERAL 0
+#endif
+
 enum nexus_link_state {
 	NEXUS_LINK_DISCONNECTED = 0,
 	NEXUS_LINK_CONNECTING,
@@ -75,6 +88,7 @@ struct nexus_status {
 
 	uint8_t battery_left;    /* 0-100 or NEXUS_BATTERY_UNKNOWN */
 	uint8_t battery_right;
+	uint8_t battery_pad;     /* the third peripheral (NEXUS_THIRD_PERIPHERAL) */
 	uint8_t battery_dongle;
 
 	enum nexus_link_state link_left;
