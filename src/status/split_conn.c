@@ -251,13 +251,21 @@ static void on_security_changed(struct bt_conn *conn, bt_security_t level,
  * link kept timing out, and the computer's Bluetooth link dropped every few
  * minutes. Requests are now held to at least the configured interval and
  * timeout. With ZMK's defaults (7.5 ms, 4 s) that changes nothing.
+ *
+ * Except the interval of a third peripheral: the NEXUS Touchpad asks for
+ * 7.5 ms, as a pointer's delay is felt, and gets it. One fast link beside
+ * two slow halves is far lighter on the radio than three fast ones. Its
+ * timeout is still held.
  */
 static bool on_le_param_req(struct bt_conn *conn, struct bt_le_conn_param *param)
 {
 #if defined(CONFIG_ZMK_SPLIT_BLE_PREF_INT) && defined(CONFIG_ZMK_SPLIT_BLE_PREF_TIMEOUT)
 	if (is_peripheral_half(conn)) {
-		param->interval_min = MAX(param->interval_min, CONFIG_ZMK_SPLIT_BLE_PREF_INT);
-		param->interval_max = MAX(param->interval_max, param->interval_min);
+		if (!is_extra_peripheral(bt_conn_get_dst(conn))) {
+			param->interval_min = MAX(param->interval_min,
+						  CONFIG_ZMK_SPLIT_BLE_PREF_INT);
+			param->interval_max = MAX(param->interval_max, param->interval_min);
+		}
 		param->timeout = MAX(param->timeout, CONFIG_ZMK_SPLIT_BLE_PREF_TIMEOUT);
 	}
 #else
