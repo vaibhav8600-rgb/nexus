@@ -5,6 +5,7 @@
  */
 
 #include <zephyr/kernel.h>
+#include <string.h>
 
 #include <zmk/behavior.h>
 #include <zmk/split/central.h>
