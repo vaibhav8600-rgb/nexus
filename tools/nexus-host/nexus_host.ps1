@@ -664,18 +664,22 @@ function Get-NowPlaying {
 
 $PAGES_DEFAULT = @'
 {
-  "help": "Which NEXUS Touchpad shortcut page goes with which app: 1 is the first page, 0 means stay. Names are Task Manager's (Details), without .exe. 'other' is every app not listed. follow: false turns this off. Saved changes count at once.",
+  "help": "Which NEXUS Touchpad shortcut page goes with which app: 1 is the first page, 0 means stay on the page shown. Names are Task Manager's (Details), without .exe. 'other' is every app not listed. follow: false turns this off. Saved changes count at once.",
   "follow": true,
   "other": 1,
   "apps": {
     "Code": 4, "Code - Insiders": 4, "Cursor": 4, "devenv": 4, "idea64": 4, "pycharm64": 4,
-    "studio64": 4, "sublime_text": 4, "WindowsTerminal": 4, "powershell": 4, "pwsh": 4,
-    "Spotify": 2, "AppleMusic": 2, "iTunes": 2, "vlc": 2, "Microsoft.Media.Player": 2
+    "studio64": 4, "sublime_text": 4, "WindowsTerminal": 4, "pwsh": 4,
+    "Spotify": 2, "AppleMusic": 2, "iTunes": 2, "vlc": 2, "Microsoft.Media.Player": 2,
+    "explorer": 0, "powershell": 0, "SearchHost": 0, "StartMenuExperienceHost": 0,
+    "ShellExperienceHost": 0, "TextInputHost": 0, "LockApp": 0
   }
 }
 '@
 $script:pages = $null
-$script:pagesAt = $null
+$script:pagesAt = $null      # when the file read was last saved
+$script:pagesBad = $null     # the same, of one that could not be read
+$script:pageOf = @([uint32]0, 0)   # the last program in front, and its page
 $script:fgReady = $false
 
 function Initialize-AppPage {
@@ -706,29 +710,42 @@ function Get-PageFor($pages, [string]$name) {
     if ([int]::TryParse("$n", [ref]$page) -and $page -ge 0 -and $page -le 9) { $page } else { 0 }
 }
 
-# The page for the app in front now, or $null when that cannot be told (the
-# lock screen, a window just closing): then nothing is sent.
+# The page for the app in front now, or 0 to say nothing: it is listed so, or
+# it cannot be told (a window just closing).
+# The taskbar, Start and Alt+Tab are 0 above, and so is Buddy's own window
+# (powershell): passing through them must not turn the page and back.
 function Get-AppPage {
-    if (-not $script:fgReady) { return $null }
+    if (-not $script:fgReady) { return 0 }
     try {
-        $at = if (Test-Path $PAGES_FILE) { (Get-Item $PAGES_FILE).LastWriteTimeUtc } else { 0 }
-        if (-not $script:pages -or $at -ne $script:pagesAt) {
-            $script:pagesAt = $at
-            $script:pages = $PAGES_DEFAULT | ConvertFrom-Json
+        $at = [IO.File]::GetLastWriteTimeUtc($PAGES_FILE)   # 1601 when there is none
+        if ($at -ne $script:pagesAt) {
             try {
-                if ($at -ne 0) {
-                    $script:pages = Get-Content $PAGES_FILE -Raw -ErrorAction Stop | ConvertFrom-Json
-                }
+                $script:pages = if (Test-Path $PAGES_FILE) {
+                    Get-Content $PAGES_FILE -Raw -ErrorAction Stop | ConvertFrom-Json
+                } else { $PAGES_DEFAULT | ConvertFrom-Json }
+                $script:pagesAt = $at
+                $script:pageOf = @([uint32]0, 0)
             } catch {
-                Write-Warning "$PAGES_FILE cannot be read, using the usual pages: $(Get-Reason $_)"
+                # Half saved, or a comma missing: said once, tried again each
+                # round, and until then the pages from before.
+                if ($at -ne $script:pagesBad) {
+                    $script:pagesBad = $at
+                    Write-Warning "$PAGES_FILE cannot be read: $(Get-Reason $_)"
+                }
+                if (-not $script:pages) { $script:pages = $PAGES_DEFAULT | ConvertFrom-Json }
             }
         }
         $id = [uint32]0
         [void][Nexus.Foreground]::GetWindowThreadProcessId([Nexus.Foreground]::GetForegroundWindow(), [ref]$id)
-        if ($id -eq 0) { return $null }
-        Get-PageFor $script:pages (Get-Process -Id $id -ErrorAction Stop).ProcessName
+        if ($id -eq 0) { return 0 }
+        # Looking a program up is nearly all of the cost: once per switch.
+        if ($id -ne $script:pageOf[0]) {
+            $name = (Get-Process -Id $id -ErrorAction Stop).ProcessName
+            $script:pageOf = @($id, (Get-PageFor $script:pages $name))
+        }
+        $script:pageOf[1]
     } catch {
-        $null
+        0
     }
 }
 
@@ -6187,7 +6204,7 @@ try {
         $lastPage = $null   # and the page with it
     }
     $page = Get-AppPage
-    if ($null -ne $page -and $page -ne $lastPage) {
+    if ($page -gt 0 -and $page -ne $lastPage) {
         $lines.Add("W $page")
         $lastPage = $page
     }

@@ -289,7 +289,9 @@ the first time the installed companion runs:
 ```
 
 A number is a page, counted from 1; `0` means stay on the page shown. `other`
-is every app not listed, and `"follow": false` turns it off. Names are the
+is every app not listed, and `"follow": false` turns it off. File Explorer is
+`0` as made, because the taskbar and Alt+Tab are the same program: every
+switch would turn the page twice. Names are the
 program's, as Task Manager's Details tab has them, without `.exe`. A saved
 change counts at once.
 
@@ -316,7 +318,7 @@ firmware without breaking it.
 | `N So What` | The track title. Empty clears it. Truncated at 39 characters. |
 | `A Miles Davis` | Its artist, the same way. |
 | `P 1` | Playing (`1`) or paused (`0`). The level bars move only while it plays. Never sent means playing. |
-| `W 4` | The shortcut page that fits the app in front, for a [NEXUS Touchpad](#nexus-touchpad): 1 is its first, `0` means stay. |
+| `W 4` | The shortcut page that fits the app in front, for a [NEXUS Touchpad](#nexus-touchpad), 1 to 9. `0` means none. |
 | `X` | The companion is quitting. Load and track read unknown again immediately; the clock and date keep counting. |
 
 With `CONFIG_NEXUS_BUDDY` five more letters drive [Buddy's face](buddy.md).

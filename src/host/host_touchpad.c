@@ -4,7 +4,6 @@
  * parser that calls it does, so nothing needs a lock.
  */
 
-#include <nexus/status.h>
 #include <zephyr/kernel.h>
 
 #include <zmk/behavior.h>
@@ -59,14 +58,34 @@ static void send_all(void)
 	k_work_reschedule_for_queue(nexus_workq(), &g_send, K_MSEC(GAP_MS));
 }
 
+/* Into dst, if it is another text. */
+static bool take(char dst[HOST_PAD_TEXT], const char *src)
+{
+	char now[HOST_PAD_TEXT];
+
+	host_pad_text(now, src);
+	if (!memcmp(dst, now, sizeof(now))) {
+		return false;
+	}
+	memcpy(dst, now, sizeof(now));
+	return true;
+}
+
 void host_touchpad_line(char key, const char *val)
 {
+	/* Any line says the companion is there: after a quiet spell the
+	 * touchpad gets back what it had, without waiting for the track. */
+	bool news = !g_pad.link;
+
+	g_pad.link = true;
 	switch (key) {
 	case 'N':
-		host_pad_text(g_pad.title, val);
+		/* From the start again, so a title is never half one track's
+		 * and half the next's. */
+		news |= take(g_pad.title, val);
 		break;
 	case 'A':
-		host_pad_text(g_pad.artist, val);
+		news |= take(g_pad.artist, val);
 		break;
 	case 'P':
 		/* The last of the track's three lines. Sent on even when
@@ -74,26 +93,33 @@ void host_touchpad_line(char key, const char *val)
 		 * seconds, and that is how a touchpad that was asleep or out
 		 * of range catches up. */
 		g_pad.paused = val[0] == '0';
-		g_pad.link = true;
-		send_all();
+		news = true;
 		break;
 	case 'W':
 		if (val[0] >= '0' && val[0] <= '9' && val[1] == '\0' &&
 		    g_pad.page != val[0] - '0') {
 			g_pad.page = val[0] - '0';
-			g_pad.link = true;
-			send_all();
+			news = true;
 		}
 		break;
 	default:
 		break;
 	}
+	if (news) {
+		send_all();
+	}
+}
+
+void host_touchpad_quiet(void)
+{
+	if (g_pad.link) {
+		g_pad.link = false;
+		send_all();
+	}
 }
 
 void host_touchpad_forget(void)
 {
-	if (g_pad.link) {
-		g_pad = (struct host_pad){ .link = false };
-		send_all();
-	}
+	host_touchpad_quiet();
+	g_pad = (struct host_pad){ .link = false };
 }

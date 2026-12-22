@@ -61,15 +61,21 @@ void host_link_kick(void);
  * Both on the NEXUS work queue only. */
 
 #if IS_ENABLED(CONFIG_NEXUS_HOST_TOUCHPAD)
-/** A line from the believed host: N, A, P and W are passed on. */
+/** A line the parser took from the believed host: N, A, P and W are passed
+ *  on, and any of them says the companion is there. */
 void host_touchpad_line(char key, const char *val);
-/** That host, or its companion, is gone. */
+/** The companion has gone quiet: hidden, and kept for when it is back. */
+void host_touchpad_quiet(void);
+/** It quit, or the host is another one: nothing of it is kept. */
 void host_touchpad_forget(void);
 #else
 static inline void host_touchpad_line(char key, const char *val)
 {
 	ARG_UNUSED(key);
 	ARG_UNUSED(val);
+}
+static inline void host_touchpad_quiet(void)
+{
 }
 static inline void host_touchpad_forget(void)
 {

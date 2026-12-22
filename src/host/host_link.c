@@ -199,8 +199,6 @@ static void parse_line(const char *line)
 	}
 #endif
 
-	host_touchpad_line(key, val);
-
 	/*
 	 * Every branch repaints only if the value actually moved, and only the
 	 * card that shows it. A companion sends the same CPU figure for
@@ -337,6 +335,7 @@ static void parse_line(const char *line)
 	}
 #endif
 
+	host_touchpad_line(key, val);
 	g_host.link = true;
 	if (!was_linked) {
 		/* Coming up is the one time the whole screen changes: the
@@ -569,7 +568,7 @@ static void stale_work_fn(struct k_work *work)
 	}
 	g_host.link = false;
 	nexus_host_screen_dirty(NEXUS_HOST_F_LINK);
-	host_touchpad_forget();
+	host_touchpad_quiet();
 }
 
 int nexus_host_link_init(void)

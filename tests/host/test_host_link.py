@@ -1185,12 +1185,15 @@ def companions():
        'and Buddy is not told')
     link = read('src', 'host', 'host_link.c')
     parse = body(link, 'static void parse_line(const char *line)\n{')
-    ok(parse.index("key != 'T' && key != 'D'")
-       < parse.index('host_touchpad_line(key, val);')
-       < parse.index('switch (key)'),
-       'the dongle passes lines on only after a phone\'s were turned away')
-    ok(link.count('host_touchpad_forget();') == 2,
-       'and says so when the companion quits, goes quiet or the host changes')
+    ok(parse.index('switch (key)')
+       < parse.rindex('if (g_from == NEXUS_BUDDY_PHONE) {')
+       < parse.index('host_touchpad_line(key, val);'),
+       'the dongle passes on only lines it took, and never a phone\'s')
+    ok('host_touchpad_forget();' in body(link, 'static void forget(void)\n{')
+       and 'host_touchpad_quiet();' in body(
+           link, 'static void stale_work_fn(struct k_work *work)\n{'),
+       'a companion that quits, or another host, takes its track with it; '
+       'one that is only quiet gets it back with its next line')
 
     print('\nThe Windows companion over Bluetooth')
     ble_c = read('src', 'host', 'host_link_ble.c')
