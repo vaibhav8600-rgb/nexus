@@ -1180,6 +1180,11 @@ def companions():
        'does')
 
     print('\nThe track and the app\'s page, for a NEXUS Touchpad')
+    split = re.search(r"\$artist -match '([^']+)'", ps_np).group(1)
+    apple = re.match(split, "Neon Coast \u2014 City Lights - Single")
+    ok(apple and apple.groups() == ("Neon Coast", "City Lights - Single")
+       and not re.match(split, "A - B"),
+       "Apple Music's one line is parted into the artist and the album")
     ok('$lines.Add("Q $script:npAlbum")' in ps
        and ps.index('$lines.Add("Q ') < ps.index('$lines.Add("P $playing")'),
        'the album as Q, before P ends the track')

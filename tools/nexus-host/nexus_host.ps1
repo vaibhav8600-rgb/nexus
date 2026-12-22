@@ -631,9 +631,12 @@ function Close-BleLink($link) {
 
 function ConvertTo-Panel([string]$text) {
     # Printable ASCII. The dongle's own font has capitals only, and it folds
-    # to them itself; a NEXUS Touchpad shows both cases.
-    $s = -join ($text.Trim().ToCharArray() |
-        Where-Object { [int]$_ -ge 32 -and [int]$_ -le 126 })
+    # to them itself; a NEXUS Touchpad shows both cases. What has a plain
+    # form is given it: an accent goes, its letter stays.
+    try { $text = $text.Normalize([Text.NormalizationForm]::FormKD) } catch {}   # half a character
+    $text = $text -replace '[\u2010-\u2015]', '-' -replace '[\u2018\u2019]', "'" -replace '[\u201C\u201D]', '"'
+    $s = (-join ($text.ToCharArray() |
+        Where-Object { [int]$_ -ge 32 -and [int]$_ -le 126 })).Trim()
     if ($s.Length -gt $TEXT_MAX) { $s = $s.Substring(0, $TEXT_MAX) }
     $s
 }
@@ -732,9 +735,15 @@ function Get-NowPlaying {
         # that has a dash in it.
         $playing = if ($session.GetPlaybackInfo().PlaybackStatus -eq 'Playing') { 1 } else { 0 }
         $script:npThumb = $p.Thumbnail
-        $script:npAlbum = ConvertTo-Panel "$($p.AlbumTitle)"
+        $title, $artist, $album = "$($p.Title)", "$($p.Artist)", "$($p.AlbumTitle)"
+        # Apple Music says "artist, long dash, album" for the artist, and no album.
+        if (-not $album -and $artist -match '^(.+?) \u2014 (.+)$') { $artist, $album = $Matches[1, 2] }
+        $script:npAlbum = ConvertTo-Panel $album
+        $shown = ConvertTo-Panel $title
+        # In letters the panel has not: still a song, not nothing.
+        if ($title -and -not $shown) { $shown = 'Playing' }
         try { $script:npAt = Get-Position $session.GetTimelineProperties() $playing } catch {}
-        return @((ConvertTo-Panel "$($p.Title)"), (ConvertTo-Panel "$($p.Artist)"), $playing)
+        return @($shown, (ConvertTo-Panel $artist), $playing)
     } catch {
         # A session can vanish between listing it and asking about it.
         Write-Verbose "now playing: $($_.Exception.Message)"
