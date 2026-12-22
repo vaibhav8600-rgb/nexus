@@ -21,7 +21,7 @@
  * Returns how many messages it took. */
 static int round_trip(const struct host_pad *h)
 {
-	char got[5][HOST_PAD_TEXT];
+	char got[6][HOST_PAD_TEXT];
 	struct host_pad_msg m;
 	uint8_t at = 0;
 	int n = 0;
@@ -29,7 +29,7 @@ static int round_trip(const struct host_pad *h)
 
 	memset(got, '#', sizeof(got));
 	while (host_pad_next(h, &at, &m)) {
-		CHECK(++n <= 22);
+		CHECK(++n <= 25);
 		last = m.position;
 		if (m.position == 0x20) {
 			CHECK((m.param1 & 1) == h->link);
@@ -48,7 +48,7 @@ static int round_trip(const struct host_pad *h)
 			CHECK((m.param1 & 0xFFFF) == h->cover);
 			CHECK(m.param1 >> 16 == h->accent);
 			CHECK((m.param2 & 0xFFFF) == h->hue);
-			CHECK(m.param2 >> 16 == h->ready);
+			CHECK(m.param2 >> 16 == (h->ready | (uint32_t)h->fine << 1));
 			continue;
 		}
 		if (m.position == 0x23) {
@@ -66,8 +66,14 @@ static int round_trip(const struct host_pad *h)
 			CHECK(m.param1 >> 24 == h->sky);
 			continue;
 		}
+		if (m.position == 0x25) {
+			CHECK(m.param1 == h->up);
+			CHECK((m.param2 & 0xFFFFFF) == h->net);
+			CHECK(m.param2 >> 24 == h->disk);
+			continue;
+		}
 		CHECK(m.position < 0x20 ||
-		      (m.position >= 0x30 && m.position < 0x42));
+		      (m.position >= 0x30 && m.position < 0x52));
 		char *to = got[m.position >> 4] + (m.position & 15) * 8;
 
 		CHECK((m.position & 15) < HOST_PAD_TEXT / 8);
@@ -79,6 +85,7 @@ static int round_trip(const struct host_pad *h)
 	CHECK(last == 0x20);
 	CHECK(!strcmp(got[0], h->title) && !strcmp(got[1], h->artist));
 	CHECK(!strcmp(got[3], h->album) && !strcmp(got[4], h->place));
+	CHECK(!strcmp(got[5], h->name));
 	return n;
 }
 
@@ -121,6 +128,23 @@ static void test_play(void)
 	CHECK(host_pad_play(&h, "0 65535 255") && h.volume == 255);
 }
 
+static void test_health(void)
+{
+	static const char *const bad[] = { "", "1", "1 2", "1 2 3 4", "a 2 3",
+					   "1 256 3", "1 2 16777216", "1 2 -3" };
+	struct host_pad h = HOST_PAD_NOTHING;
+
+	CHECK(!h.up && h.disk == 255 && h.net == HOST_PAD_NO_NET);
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		host_pad_health(&h, "744 48 2");
+		CHECK(h.up == 744 && h.disk == 48 && h.net == 2);
+		host_pad_health(&h, bad[i]);
+		CHECK(!h.up && h.disk == 255 && h.net == HOST_PAD_NO_NET);
+	}
+	host_pad_health(&h, "744 255 16777215");
+	CHECK(h.up == 744 && h.disk == 255 && h.net == HOST_PAD_NO_NET);
+}
+
 static void test_weather(void)
 {
 	static const char *const bad[] = {
@@ -154,7 +178,7 @@ static void test_cover(void)
 	/* A part more than a cover has: one past the end is offered too. */
 	static uint8_t bc1[(HOST_COVER_PARTS + 1) * HOST_COVER_PART];
 	struct host_pad h = { .link = true };
-	struct host_cover c = { .got = 0 };
+	struct host_cover c = { .got = { 0 } };
 	char line[80], torn[80];
 
 	for (size_t i = 0; i < sizeof(bc1); i++) {
@@ -162,7 +186,7 @@ static void test_cover(void)
 	}
 	part(line, bc1, 0);
 	CHECK(strlen(line) == 68);
-	CHECK(!host_pad_part(&h, &c, line) && !c.got); /* no cover named */
+	CHECK(!host_pad_part(&h, &c, line) && !c.got[0]); /* no cover named */
 
 	CHECK(!host_pad_cover(&h, &c, "") && !host_pad_cover(&h, &c, "12G4 0000 0000"));
 	CHECK(!host_pad_cover(&h, &c, "1234 0000 000") && !h.cover);
@@ -174,24 +198,42 @@ static void test_cover(void)
 	for (size_t i = 0; i < 68; i++) {
 		strcpy(torn, line);
 		torn[i] = torn[i] == 'Q' ? 'R' : 'Q';
-		CHECK(!host_pad_part(&h, &c, torn) && !c.got);
+		CHECK(!host_pad_part(&h, &c, torn) && !c.got[0]);
 		strcpy(torn, line);
 		torn[i] = 0;
-		CHECK(!host_pad_part(&h, &c, torn) && !c.got);
+		CHECK(!host_pad_part(&h, &c, torn) && !c.got[0]);
 	}
 	strcat(strcpy(torn, line), "0");
-	CHECK(!host_pad_part(&h, &c, torn) && !c.got);
+	CHECK(!host_pad_part(&h, &c, torn) && !c.got[0]);
 
-	/* Any order, twice over; news once, when the last one is in. */
-	for (int i = 0; i < 2 * HOST_COVER_PARTS; i++) {
-		part(line, bc1, i * 5 % HOST_COVER_PARTS);
-		CHECK(host_pad_part(&h, &c, line) == (i == HOST_COVER_PARTS - 1));
+	/* Any order, twice over; news when the last of the small one is in,
+	 * and of the large. */
+	CHECK(host_cover_here(&h, &c) == 0);
+	for (int i = 0; i < 2 * HOST_COVER_SMALL_PARTS; i++) {
+		part(line, bc1, i * 5 % HOST_COVER_SMALL_PARTS);
+		CHECK(host_pad_part(&h, &c, line) == (i == HOST_COVER_SMALL_PARTS - 1));
 	}
-	CHECK(h.ready && !memcmp(c.bc1, bc1, sizeof(c.bc1)));
-	for (int n = 0; n < HOST_COVER_BLOCKS; n++) {
-		struct host_pad_msg m = host_cover_block(&c, (uint8_t)n);
+	CHECK(h.ready && !h.fine);
+	CHECK(host_cover_here(&h, &c) == HOST_COVER_SMALL_PARTS * 6);
+	part(line, bc1, HOST_COVER_SMALL_PARTS + 1); /* the one before it lacks */
+	CHECK(!host_pad_part(&h, &c, line));
+	CHECK(host_cover_here(&h, &c) == HOST_COVER_SMALL_PARTS * 6);
+	part(line, bc1, HOST_COVER_SMALL_PARTS);
+	CHECK(!host_pad_part(&h, &c, line));
+	CHECK(host_cover_here(&h, &c) == (HOST_COVER_SMALL_PARTS + 2) * 6);
+	for (int i = 0; i < 2 * HOST_COVER_PARTS; i++) {
+		int n = HOST_COVER_PARTS - 1 - i * 5 % HOST_COVER_PARTS;
+		bool had = h.fine;
 
-		CHECK(m.position == (uint32_t)n);
+		part(line, bc1, n);
+		CHECK(host_pad_part(&h, &c, line) == (h.fine && !had));
+	}
+	CHECK(h.fine && host_cover_here(&h, &c) == HOST_COVER_BLOCKS);
+	CHECK(!memcmp(c.bc1, bc1, sizeof(c.bc1)));
+	for (int n = 0; n < HOST_COVER_BLOCKS; n++) {
+		struct host_pad_msg m = host_cover_block(&c, (uint16_t)n);
+
+		CHECK(m.position == (uint32_t)n % 256);
 		for (int i = 0; i < 8; i++) {
 			CHECK((uint8_t)((i < 4 ? m.param1 : m.param2) >> (i % 4 * 8)) ==
 			      bc1[n * 8 + i]);
@@ -200,9 +242,10 @@ static void test_cover(void)
 
 	/* Other colours keep it; another number does not. */
 	CHECK(host_pad_cover(&h, &c, "12AB 0001 0002") && h.ready);
-	CHECK(host_pad_cover(&h, &c, "12AC 0001 0002") && !h.ready && !c.got);
+	CHECK(host_pad_cover(&h, &c, "12AC 0001 0002") && !h.ready && !h.fine);
+	CHECK(!c.got[0] && !c.got[HOST_COVER_PARTS / 32]);
 	part(line, bc1, HOST_COVER_PARTS);
-	CHECK(!host_pad_part(&h, &c, line) && !c.got);
+	CHECK(!host_pad_part(&h, &c, line) && !c.got[HOST_COVER_PARTS / 32]);
 	CHECK(host_pad_cover(&h, &c, "0000 0000 0000") && !h.cover);
 }
 
@@ -213,7 +256,7 @@ int main(void)
 
 	host_pad_text(h.title, "So What");
 	host_pad_text(h.artist, "Miles Davis");
-	CHECK(round_trip(&h) == 10);
+	CHECK(round_trip(&h) == 12);
 	h.pos = 84;
 	h.len = 65535;
 	h.clock = UINT32_MAX;
@@ -231,6 +274,11 @@ int main(void)
 	h.high = 99;
 	h.low = -99;
 	h.sky = 15;
+	h.fine = true;
+	h.up = 99999999;
+	h.net = HOST_PAD_NO_NET;
+	h.disk = 48;
+	host_pad_cut(h.name, sizeof(h.name), "DESKTOP-1234567890");
 	host_pad_cut(h.place, sizeof(h.place), "Abcdefghijklmnopq");
 	CHECK(strlen(h.place) == HOST_PAD_PLACE - 1);
 
@@ -245,7 +293,7 @@ int main(void)
 		round_trip(&h);
 		longest[n] = (char)('a' + n % 26);
 	}
-	CHECK(round_trip(&h) == 22);
+	CHECK(round_trip(&h) == 25);
 
 	/* The numbers alone. */
 	uint8_t at = HOST_PAD_NUMBERS;
@@ -255,7 +303,7 @@ int main(void)
 	while (host_pad_next(&h, &at, &m)) {
 		n++;
 	}
-	CHECK(n == 5 && m.position == HOST_PAD_DONE);
+	CHECK(n == 6 && m.position == HOST_PAD_DONE);
 
 	/* Nothing the font cannot draw; the case kept. */
 	host_pad_text(h.title, "Sigur R\xC3\xB3s \x01~");
@@ -263,10 +311,11 @@ int main(void)
 
 	/* Nothing at all still says so. */
 	h = (struct host_pad){ .link = false };
-	CHECK(round_trip(&h) == 9);
+	CHECK(round_trip(&h) == 11);
 
 	test_play();
 	test_weather();
+	test_health();
 	test_cover();
 
 	puts("host touchpad: all passed");

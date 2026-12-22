@@ -278,9 +278,11 @@ the third split peripheral, the dongle passes four things on to it
   the album, and the track's cover with two colours picked from it. Windows
   only: with the Python companion the screen shows title and artist in its
   own colours.
-- **Its dashboard**: the time and date, CPU load, memory used and free, where
-  the dongle's keys go, and the weather. The free memory and the weather are
-  the Windows companion's; the weather only once you name a place (below).
+- **Its dashboard**: the time and date, CPU load, memory used and free, the
+  PC's name, how long it has been on, how full its disk is, its network's
+  traffic, where the dongle's keys go, the track, and the weather. All but the
+  time, the two loads and the track's title and artist are the Windows
+  companion's; the weather only once you name a place (below).
 - **The page for the app in front.** Switch to VS Code and an open shortcut
   pad turns to Developer; switch to Spotify and it turns to Media. It turns
   once, when the app changes, so you can still swipe to another page. It
@@ -320,14 +322,19 @@ logged, and never told to Buddy.
 It reaches the touchpad as presses of a behavior of its own, which ZMK
 already carries to a peripheral: eight characters a message, a few messages
 when something changes and again every ten seconds, so a touchpad that was
-asleep catches up. The load goes every three seconds, five messages, and
+asleep catches up. The load goes every three seconds, six messages, and
 waits while a cover is on its way.
 
-The cover is made small on the PC, 64 x 64 pixels in 2 KB, and kept in the
-dongle's memory until the next one. The touchpad asks for it, and it goes 8
-bytes a message, about 3 seconds in all, and not while the pointer is moving.
-What is lost is asked for again. The picture goes to the dongle and nowhere
-else, and is never written to disk.
+The PC's name goes to the dongle and the touchpad and nowhere else. The disk
+is the one Windows is on. The network is what came and went over whatever has
+a way out, as a rate; no address or connection is looked at.
+
+The cover is made small on the PC twice, 64 x 64 pixels in 2 KB and 128 x 128
+in 8, and kept in the dongle's memory until the next one. The touchpad asks
+for it, and it goes 8 bytes a message: the small one is there in some 2
+seconds, the sharp one takes its place some 7 later, and neither moves while
+the pointer does. What is lost is asked for again. The picture goes to the
+dongle and nowhere else, and is never written to disk.
 
 ## The protocol
 
@@ -346,11 +353,13 @@ firmware without breaking it.
 | `Q Kind of Blue` | Its album, the same way, sent before `P`. For a NEXUS Touchpad, as `G` and `Y` are. |
 | `G 66` | Memory free, in tenths of a GB. |
 | `Y 27 31 19 2 London` | The weather: the temperature, the day's high and low in degrees C, the sky (`1` clear, `2` partly cloudy, `3` cloud, `4` fog, `5` rain, `6` snow, `7` storm; 8 more at night), and the place, 15 characters at most. `Y` alone: none. |
+| `H STUDIO-PC` | The computer's name, 15 characters at most. For a NEXUS Touchpad, as `U` is. |
+| `U 744 48 2` | How the computer is: minutes since it started, how full its disk is, 0-100, and its network's traffic, both ways, in tenths of a KB/s. `0`, `255` and `16777215` are not known. |
 | `P 1` | Playing (`1`) or paused (`0`). The level bars move only while it plays. Never sent means playing. |
 | `W 4` | The shortcut page that fits the app in front, for a [NEXUS Touchpad](#nexus-touchpad), 1 to 9. `0` means none. |
 | `O 84 232 55` | Where the track is and how long, in seconds, and the PC's volume, 0-100. A length of `0`, or a volume of `255`, is not known. For a NEXUS Touchpad, as `I` and `J` are. |
 | `I 12AB FD0C B326` | The track's cover: its number, any but `0000`, then two colours from it as RGB565, one for the controls and one for behind them. All zeros: no cover. |
-| `J 00...` | A piece of that cover, after its `I`: which one, `00` to `2A`, then 48 bytes as base64, then the sum of the characters so far, in two hex digits. The pieces make 2,048 bytes of BC1, zeros after. Leave 50 ms after every three. |
+| `J 00...` | A piece of that cover, after its `I`: which one, `00` to `D5`, then 48 bytes as base64, then the sum of the characters so far, in two hex digits. The pieces make 10,240 bytes of BC1, zeros after: 64 x 64 pixels, then 128 x 128. The first 43 alone are a cover too. Leave 50 ms after every three. |
 | `X` | The companion is quitting. Load and track read unknown again immediately; the clock and date keep counting. |
 
 With `CONFIG_NEXUS_BUDDY` five more letters drive [Buddy's face](buddy.md).

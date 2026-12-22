@@ -1176,6 +1176,13 @@ def companions():
     ok('$lines.Add("Q $script:npAlbum")' in ps
        and ps.index('$lines.Add("Q ') < ps.index('$lines.Add("P $playing")'),
        'the album as Q, before P ends the track')
+    ok("$lines.Add('H ' + (ConvertTo-Panel \"$env:COMPUTERNAME\"))" in ps
+       and '$lines.Add((Get-HealthLine))' in ps,
+       'the PC\'s name as H, its time up, disk and network as U')
+    parts = int(re.search(r'#define HOST_COVER_PARTS (\d+)',
+                          read('src', 'host', 'host_touchpad.h')).group(1))
+    ok('new byte[2048 + 8192]' in ps and parts == -(-(2048 + 8192) // 48),
+       'both pictures of the cover: as many lines as the dongle counts')
     weather = ps.split('# has set, and read on a thread')[1][:400]
     ok('[NexusVoice.Weather]::City)' in weather
        and '[NexusVoice.Weather]::Refresh()' in weather
@@ -1204,9 +1211,9 @@ def companions():
        'a companion that quits, or another host, takes its track with it; '
        'one that is only quiet gets it back with its next line')
     ok("case 'O':\n\tcase 'I':\n\tcase 'J':\n\tcase 'Q':\n\tcase 'G':"
-       "\n\tcase 'Y':" in parse,
+       "\n\tcase 'Y':\n\tcase 'H':\n\tcase 'U':" in parse,
        'the place in the track, the volume, the cover, the album, the free '
-       'memory and the weather are for the touchpad alone')
+       'memory, the weather and how the PC is are for the touchpad alone')
     ring = int(re.search(r'#define HOST_RING_SIZE (\d+)',
                          read('src', 'host', 'host_priv.h')).group(1))
     at_once = int(re.search(r'^\$COVER_LINES = (\d+)', ps, re.M).group(1))

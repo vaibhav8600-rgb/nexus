@@ -322,9 +322,11 @@ static void parse_line(const char *line)
 	case 'Q':
 	case 'G':
 	case 'Y':
+	case 'H':
+	case 'U':
 		/* The app in front's page; where the track is and the volume;
-		 * its cover and album; the memory free; the weather: for the
-		 * touchpad alone. */
+		 * its cover and album; the memory free; the weather; the PC's
+		 * name, its disk, network and time up: for the touchpad alone. */
 		break;
 	case 'X':
 		/* The companion is going away and says so, rather than leaving

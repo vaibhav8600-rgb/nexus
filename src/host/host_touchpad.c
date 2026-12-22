@@ -29,9 +29,12 @@
 /* The load moves every second; it goes no more often than this. */
 #define LOAD_GAP_MS 3000
 
-/* The cover's blocks: about 3 s for all of it. The touchpad's link is polled
- * every 7.5 ms whether or not there is something to say. */
+/* The cover's blocks, two at a time: about 1.5 s for the small one and 6 s
+ * more for the large, much of it while the companion is still sending. The
+ * touchpad's link is polled every 7.5 ms whether or not there is something
+ * to say. */
 #define COVER_GAP_MS 12
+#define COVER_BURST 2
 /* None while the pointer moves, and this long after. */
 #define COVER_HOLD_MS 300
 
@@ -57,10 +60,16 @@ static uint16_t pos_now(void)
 				  g_pad.len);
 }
 
-static void send(const struct host_pad_msg *m, bool press, uint32_t gap_ms)
+static uint16_t here(void)
+{
+	return host_cover_here(&g_pad, &g_cover);
+}
+
+static void send(const struct host_pad_msg *m, const char *to, bool press,
+		 uint32_t gap_ms)
 {
 	struct zmk_behavior_binding binding = {
-		.behavior_dev = "tp_host",
+		.behavior_dev = to,
 		.param1 = m->param1,
 		.param2 = m->param2,
 	};
@@ -94,10 +103,10 @@ static void send_work_fn(struct k_work *work)
 		  : st->endpoint == NEXUS_ENDPOINT_BLE ? 2U + st->bt_profile
 						       : 0U;
 	if (host_pad_next(&now, &g_at, &m)) {
-		send(&m, true, GAP_MS);
+		send(&m, "tp_host", true, GAP_MS);
 		return;
 	}
-	if (g_block >= HOST_COVER_BLOCKS || !g_pad.ready) {
+	if (g_block >= here()) {
 		return;
 	}
 	if (k_uptime_get_32() - (uint32_t)atomic_get(&g_moved) < COVER_HOLD_MS) {
@@ -105,8 +114,14 @@ static void send_work_fn(struct k_work *work)
 					    K_MSEC(COVER_HOLD_MS / 3));
 		return;
 	}
-	m = host_cover_block(&g_cover, (uint8_t)g_block++);
-	send(&m, false, COVER_GAP_MS);
+
+	static const char *const to[] = { "tp_host", "tp_c1", "tp_c2", "tp_c3",
+					  "tp_c4" };
+
+	for (int i = 0; i < COVER_BURST && g_block < here(); i++, g_block++) {
+		m = host_cover_block(&g_cover, g_block);
+		send(&m, to[g_block >> 8], false, COVER_GAP_MS);
+	}
 }
 
 /* The touchpad has seen the cover's number and lacks some of it. */
@@ -119,7 +134,7 @@ static void asked_work_fn(struct k_work *work)
 	if (!g_pad.ready || ask >> 16 != g_pad.cover || !g_pad.cover) {
 		return;
 	}
-	g_block = ask & 0xFF;
+	g_block = ask & 0xFFFF;
 	/* Not sooner than what is already on its way. */
 	k_work_schedule_for_queue(nexus_workq(), &g_send, K_MSEC(COVER_GAP_MS));
 }
@@ -157,23 +172,23 @@ static void send_load(void)
 	int64_t now = k_uptime_get();
 
 	if (g_at == HOST_PAD_DONE && now - g_load_at >= LOAD_GAP_MS &&
-	    (g_block >= HOST_COVER_BLOCKS || !g_pad.ready)) {
+	    g_block >= here()) {
 		g_load_at = now;
 		g_at = HOST_PAD_NUMBERS;
 		k_work_reschedule_for_queue(nexus_workq(), &g_send, K_NO_WAIT);
 	}
 }
 
-/* Into dst, if it is another text. */
-static bool take(char dst[HOST_PAD_TEXT], const char *src)
+/* Into dst, of size bytes, if it is another text. */
+static bool take(char *dst, size_t size, const char *src)
 {
 	char now[HOST_PAD_TEXT];
 
-	host_pad_text(now, src);
-	if (!memcmp(dst, now, sizeof(now))) {
+	host_pad_cut(now, size, src);
+	if (!memcmp(dst, now, size)) {
 		return false;
 	}
-	memcpy(dst, now, sizeof(now));
+	memcpy(dst, now, size);
 	return true;
 }
 
@@ -188,13 +203,19 @@ void host_touchpad_line(char key, const char *val)
 	case 'N':
 		/* From the start again, so a title is never half one track's
 		 * and half the next's. */
-		news |= take(g_pad.title, val);
+		news |= take(g_pad.title, HOST_PAD_TEXT, val);
 		break;
 	case 'A':
-		news |= take(g_pad.artist, val);
+		news |= take(g_pad.artist, HOST_PAD_TEXT, val);
 		break;
 	case 'Q':
-		news |= take(g_pad.album, val);
+		news |= take(g_pad.album, HOST_PAD_TEXT, val);
+		break;
+	case 'H':
+		news |= take(g_pad.name, HOST_PAD_PLACE, val);
+		break;
+	case 'U':
+		host_pad_health(&g_pad, val);
 		break;
 	case 'C':
 		g_pad.cpu = host_pad_alone(val, 100, 255);
@@ -235,6 +256,10 @@ void host_touchpad_line(char key, const char *val)
 		break;
 	case 'J':
 		news |= host_pad_part(&g_pad, &g_cover, val);
+		if (g_block < here()) { /* it was waiting for more */
+			k_work_schedule_for_queue(nexus_workq(), &g_send,
+						  K_MSEC(COVER_GAP_MS));
+		}
 		break;
 	case 'W':
 		if (val[0] >= '0' && val[0] <= '9' && val[1] == '\0' &&
@@ -263,6 +288,6 @@ void host_touchpad_forget(void)
 {
 	host_touchpad_quiet();
 	g_pad = HOST_PAD_NOTHING;
-	g_cover.got = 0;
+	memset(g_cover.got, 0, sizeof(g_cover.got));
 	g_block = HOST_COVER_BLOCKS;
 }

@@ -71,7 +71,7 @@ $TEXT_MAX = 39          # NEXUS_HOST_TEXT - 1; the dongle truncates anyway
 # The dongle draws minutes, so a resend inside the same one costs no repaint.
 $CLOCK_EVERY = 10
 $NP_EVERY = 10          # seconds between resends of the track, changed or not
-$COVER_EVERY = 30       # and of its cover, 3 KB: the dongle keeps what it has
+$COVER_EVERY = 120      # and of its cover, 14 KB: the dongle keeps what it has
 $WEATHER_EVERY = 1800    # between looks at the weather, for the touchpad
 $COVER_LINES = 3        # of the cover at a time, 50 ms apart: the dongle holds 512 bytes
 
@@ -624,6 +624,39 @@ function ConvertTo-Panel([string]$text) {
     $s
 }
 
+# What the touchpad's dashboard shows of the PC besides its load: minutes
+# since it started, how full Windows' disk is, percent (255: not known), and
+# the network's traffic, both ways, in tenths of a KB/s (16777215: not known)
+# - since the last look, over whatever has a way out.
+$script:netWas = $null
+
+function Get-HealthLine {
+    $disk = 255
+    try {
+        $d = New-Object IO.DriveInfo $env:SystemDrive
+        $disk = [int][math]::Round(100 * (1 - $d.TotalFreeSpace / $d.TotalSize))
+    } catch {}
+    $net = 16777215
+    try {
+        $sum = 0
+        foreach ($n in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            if ("$($n.OperationalStatus)" -ne 'Up' -or "$($n.NetworkInterfaceType)" -in 'Loopback', 'Tunnel' -or
+                -not $n.GetIPProperties().GatewayAddresses.Count) { continue }
+            $s = $n.GetIPStatistics()
+            $sum += $s.BytesReceived + $s.BytesSent
+        }
+        $now = [Diagnostics.Stopwatch]::GetTimestamp() / [Diagnostics.Stopwatch]::Frequency
+        # Less than before: a network has gone, and nothing can be said.
+        if ($script:netWas -and $sum -ge $script:netWas[1] -and $now -gt $script:netWas[0]) {
+            $rate = ($sum - $script:netWas[1]) / ($now - $script:netWas[0]) / 102.4
+            $net = [int][math]::Min($rate, 16777214)
+        }
+        $script:netWas = @($now, $sum)
+    } catch {}
+    $up = [int][math]::Floor([Diagnostics.Stopwatch]::GetTimestamp() / [Diagnostics.Stopwatch]::Frequency / 60)
+    "U $up $disk $net"
+}
+
 # Title, artist - each already folded - and whether it is playing (1) or
 # paused (0). Two empty strings and 0 for nothing.
 # Where it is, in seconds, and how long (0: not said) go in $script:npAt, and
@@ -685,8 +718,9 @@ function Get-NowPlaying {
 # ---- the touchpad's music screen ---------------------------------------------
 #
 # The volume, and the song's cover made small enough for the radio: 64 x 64
-# pixels in 2 KB (BC1, as graphics cards read), with two colours picked from
-# it for the rest of the screen. Only to the dongle; no picture is kept.
+# pixels in 2 KB (BC1, as graphics cards read), to be there soon, then 128 x
+# 128 in 8, with two colours picked from it for the rest of the screen. Only
+# to the dongle; no picture is kept.
 
 $MUSIC_CS = @'
 using System;
@@ -721,8 +755,6 @@ interface IEndpointVolume {
 }
 
 public static class Music {
-    const int N = 64; // the cover's side; the touchpad draws it larger
-
     // Windows' volume, 0-100, or 255 when there is nothing to play on.
     public static int Volume() {
         object all = null, vol = null;
@@ -740,12 +772,10 @@ public static class Music {
         }
     }
 
-    // A picture file as the dongle's lines: I, its number and colours, then
-    // J, 48 bytes each of BC1 (4 x 4 blocks of 8 bytes), 64 x 64 pixels.
-    public static string[] Cover(byte[] file) {
-        double[][] px = new double[N * N][];
-        using (var pic = Image.FromStream(new MemoryStream(file)))
-        using (var small = new Bitmap(N, N, PixelFormat.Format24bppRgb)) {
+    // The middle square of a picture, n x n pixels.
+    static double[][] Small(Image pic, int n) {
+        double[][] px = new double[n * n][];
+        using (var small = new Bitmap(n, n, PixelFormat.Format24bppRgb)) {
             using (var g = Graphics.FromImage(small))
             using (var edge = new ImageAttributes()) {
                 int side = Math.Min(pic.Width, pic.Height); // the middle square
@@ -753,20 +783,33 @@ public static class Music {
                 g.Clear(Color.Black);
                 g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                 g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                g.DrawImage(pic, new Rectangle(0, 0, N, N), (pic.Width - side) / 2, (pic.Height - side) / 2,
+                g.DrawImage(pic, new Rectangle(0, 0, n, n), (pic.Width - side) / 2, (pic.Height - side) / 2,
                             side, side, GraphicsUnit.Pixel, edge);
             }
-            for (int i = 0; i < N * N; i++) {
-                Color c = small.GetPixel(i % N, i / N);
+            for (int i = 0; i < n * n; i++) {
+                Color c = small.GetPixel(i % n, i / n);
                 px[i] = new double[] { c.R, c.G, c.B };
             }
         }
-        byte[] bits = new byte[N * N / 2];
-        for (int b = 0; b < bits.Length / 8; b++) {
-            double[][] t = new double[16][];
-            for (int i = 0; i < 16; i++) t[i] = px[(b / 16 * 4 + i / 4) * N + b % 16 * 4 + i % 4];
-            Block(t, bits, b * 8);
-        }
+        return px;
+    }
+
+    // A picture file as the dongle's lines: I, its number and colours, then
+    // J, 48 bytes each of BC1 (4 x 4 blocks of 8 bytes), 64 x 64 pixels and
+    // then 128 x 128.
+    public static string[] Cover(byte[] file) {
+        double[][] px = null;
+        byte[] bits = new byte[2048 + 8192];
+        using (var pic = Image.FromStream(new MemoryStream(file)))
+            for (int n = 64, at = 0; n <= 128; n *= 2) {
+                double[][] p = Small(pic, n);
+                if (px == null) px = p;
+                for (int b = 0; b < n * n / 16; b++, at += 8) {
+                    double[][] t = new double[16][];
+                    for (int i = 0; i < 16; i++) t[i] = p[(b / (n / 4) * 4 + i / 4) * n + b % (n / 4) * 4 + i % 4];
+                    Block(t, bits, at);
+                }
+            }
         uint h = 2166136261; // FNV-1a: the picture's number, never 0
         foreach (byte v in bits) h = (h ^ v) * 16777619;
         ushort accent, hue;
@@ -6343,6 +6386,7 @@ $lastVol = -1
 $coverLook = [datetime]::MinValue     # until then a cover may still be coming
 $coverAgain = [datetime]::MinValue
 $coverQueue = New-Object System.Collections.Queue
+$healthAt = [datetime]::MinValue
 $weatherAt = [datetime]::MinValue
 $lastWeather = ''
 Initialize-AppPage
@@ -6563,6 +6607,12 @@ try {
         if ($null -ne $used) { $lines.Add('M ' + [int][math]::Round($used)) }
     } catch {}
 
+    # Every third round is as often as the dongle passes it on.
+    if ((Get-Date) -ge $healthAt) {
+        $lines.Add((Get-HealthLine))
+        $healthAt = (Get-Date).AddSeconds(2.5)
+    }
+
     $title, $artist, $playing = Get-NowPlaying
     $np = "$title|$artist|$script:npAlbum|$playing"
     # When it changes, and every $NP_EVERY seconds whether it has or not. The
@@ -6590,6 +6640,7 @@ try {
         $lines.Add("N $title")
         $lines.Add("A $artist")
         $lines.Add("Q $script:npAlbum")
+        $lines.Add('H ' + (ConvertTo-Panel "$env:COMPUTERNAME"))
         # Playing or paused: the dongle moves its level bars only while
         # a track plays. Firmware from before P ignores it.
         $lines.Add("P $playing")
@@ -6620,7 +6671,7 @@ try {
     if ($script:musicReady -and (Get-Date) -ge $coverAgain) {
         $coverQueue.Clear()
         foreach ($l in $script:coverLines) { $coverQueue.Enqueue($l) }
-        $coverAgain = (Get-Date).AddSeconds($(if ($coverAgain -eq [datetime]::MinValue) { 5 } else { $COVER_EVERY }))
+        $coverAgain = (Get-Date).AddSeconds($(if ($coverAgain -eq [datetime]::MinValue) { 15 } else { $COVER_EVERY }))
     }
     $page = Get-AppPage
     if ($page -gt 0 -and $page -ne $lastPage) {
