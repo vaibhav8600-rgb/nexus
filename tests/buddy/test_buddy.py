@@ -746,7 +746,7 @@ def voice():
     # With the dongle away, a chat is still answered - the window's face
     # shows it - but Buddy makes no remarks to an empty room.
     loop = ps.split("Write-Output 'NEXUS companion running.")[1]
-    waiting = loop.split('if ($open.Count -eq 0 -and -not $ble) {', 1)[1].split('continue', 1)[0]
+    waiting = loop.split('if (-not (Test-AnyLink)) {', 1)[1].split('continue', 1)[0]
     ok("Get-BuddyLines $null $null @('', '', 0) -ChatOnly" in waiting and
        'Send-BuddyMirror' in waiting,
        'with no dongle the companion still answers chat, into the window')

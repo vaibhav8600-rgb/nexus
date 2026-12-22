@@ -336,6 +336,26 @@ seconds, the sharp one takes its place some 7 later, and neither moves while
 the pointer does. What is lost is asked for again. The picture goes to the
 dongle and nowhere else, and is never written to disk.
 
+### A touchpad without the dongle
+
+A touchpad connected to the PC itself, by USB or as one of its own Bluetooth
+profiles, gets the same lines straight from the Windows companion, all but
+Buddy's (`E`, `S`, `V`, `L`, `B`). The companion looks for it every few seconds
+and feeds it beside the dongle, or alone:
+
+- **USB** (1D50:615F): a HID collection of its own, usage page `0xFF4E`. Output
+  report 4 carries 63 bytes of text, NULs to the end, lines cut anywhere;
+  feature report 4 is `1` while the touchpad's keys go to this PC, and nothing
+  is sent while they do not. Its serial port is the shortcut editor's and is
+  never opened.
+- **Bluetooth**: a service like the dongle's under its own UUIDs,
+  `438c3e23-d558-48e9-b52f-12f300a5c396` with characteristic
+  `cefe3bba-4361-425e-932e-6637fb5069f7`: writes without response, encrypted,
+  only from the computer the touchpad is connected to.
+
+Five seconds without a line and the touchpad takes the companion for gone. A
+TV or a phone has no companion: there the touchpad shows what it knows itself.
+
 ## The protocol
 
 Lines of text, `\n` terminated, at any rate you like. One letter, a space, a

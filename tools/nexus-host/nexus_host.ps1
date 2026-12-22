@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     NEXUS companion for Windows. Needs nothing installed.
 
@@ -79,6 +79,11 @@ $COVER_LINES = 3        # of the cover at a time, 50 ms apart: the dongle holds 
 # written without response.
 $BLE_SERVICE = [guid]'bbb8ee45-91c5-40fb-8c33-1c8b9c4795cc'
 $BLE_RX = [guid]'40064c5a-dc78-4b9e-b148-9e13bcbd7708'
+# A NEXUS Touchpad that is this PC's own mouse - no dongle between - takes the
+# same lines: over Bluetooth in a service like it, over USB in HID reports.
+$PAD_SERVICE = [guid]'438c3e23-d558-48e9-b52f-12f300a5c396'
+$PAD_RX = [guid]'cefe3bba-4361-425e-932e-6637fb5069f7'
+$PAD_LINES = '^[TDCMGUONAQHPYIJWX]( |$)'   # all but Buddy's: it has no face to move
 $BLE_CHUNK = 20         # what every Bluetooth link carries in one write
 $BLE_RESCAN = 10        # seconds between looks for the dongle over Bluetooth
 
@@ -515,7 +520,7 @@ function Get-BleConnected {
     @($found)
 }
 
-function Get-BleCharacteristic($dev, [string]$mode) {
+function Get-BleCharacteristic($dev, [string]$mode, [guid]$service = $BLE_SERVICE, [guid]$rxId = $BLE_RX) {
     <#  The host link on $dev, as @{ Service; Rx } - its service and the
         characteristic to write to - or nothing. $mode is Cached - what
         Windows remembers, no radio - or Uncached, which asks the device.
@@ -537,13 +542,13 @@ function Get-BleCharacteristic($dev, [string]$mode) {
         so it is remembered in $script:bleBusy for whoever asked. #>
     $gatt = 'Windows.Devices.Bluetooth.GenericAttributeProfile'
     $cache = [Windows.Devices.Bluetooth.BluetoothCacheMode]::$mode
-    $svcs = Wait-WinRt ($dev.GetGattServicesForUuidAsync($BLE_SERVICE, $cache)) `
+    $svcs = Wait-WinRt ($dev.GetGattServicesForUuidAsync($service, $cache)) `
         ([type]"$gatt.GattDeviceServicesResult") 8000
     if ("$($svcs.Status)" -ne 'Success' -or $svcs.Services.Count -eq 0) { return }
     $svc = $svcs.Services[0]
     $rx = $null
     try {
-        $chars = Wait-WinRt ($svc.GetCharacteristicsForUuidAsync($BLE_RX, $cache)) `
+        $chars = Wait-WinRt ($svc.GetCharacteristicsForUuidAsync($rxId, $cache)) `
             ([type]"$gatt.GattCharacteristicsResult") 8000
         if ("$($chars.Status)" -eq 'AccessDenied') { $script:bleBusy = $true }
         if ("$($chars.Status)" -eq 'Success' -and $chars.Characteristics.Count -gt 0) {
@@ -555,7 +560,7 @@ function Get-BleCharacteristic($dev, [string]$mode) {
     if ($rx) { @{ Service = $svc; Rx = $rx } }
 }
 
-function Find-BleLink {
+function Find-BleLink([guid]$service = $BLE_SERVICE, [guid]$rxId = $BLE_RX) {
     <#  A connected Bluetooth device with the host link's service, as
         @{ Name; Device; Service; Rx } - or nothing. Close-BleLink gives it
         back.
@@ -564,7 +569,8 @@ function Find-BleLink {
         looking again every few seconds disturbs nobody's mouse. Windows
         remembers a paired device's services from when it paired, though, and
         a dongle reflashed since then has one more - so each device is also
-        asked over the air, once per run. #>
+        asked over the air, once per run - for each of the two services, the
+        dongle's and a touchpad's own. #>
     if (-not $script:bleReady) { return }
     $script:bleBusy = $false
     foreach ($d in Get-BleConnected) {
@@ -574,10 +580,10 @@ function Find-BleLink {
             $le = [Windows.Devices.Bluetooth.BluetoothLEDevice]
             $dev = Wait-WinRt ($le::FromIdAsync($d.Id)) $le 5000
             if ($dev) {
-                $got = Get-BleCharacteristic $dev 'Cached'
-                if (-not $got -and -not $script:bleAsked[$d.Id]) {
-                    $script:bleAsked[$d.Id] = $true
-                    $got = Get-BleCharacteristic $dev 'Uncached'
+                $got = Get-BleCharacteristic $dev 'Cached' $service $rxId
+                if (-not $got -and -not $script:bleAsked["$service $($d.Id)"]) {
+                    $script:bleAsked["$service $($d.Id)"] = $true
+                    $got = Get-BleCharacteristic $dev 'Uncached' $service $rxId
                 }
             }
         } catch {
@@ -627,6 +633,93 @@ function Close-BleLink($link) {
     $link.Device = $null
     [GC]::Collect()
     [GC]::WaitForPendingFinalizers()
+}
+
+# ---- a touchpad on USB ---------------------------------------------------------
+#
+# A NEXUS Touchpad plugged into this PC is a HID device with a collection of
+# its own for these lines (nexus-touchpad, src/usb_direct.c). Its serial port
+# is the shortcut editor's, and stays free for it. Its feature report says
+# whether its keys go to this PC now: beside a dongle, plugged in to charge,
+# they do not, and it is left alone.
+
+$PAD_CS = @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+namespace Nexus {
+public sealed class Pad : IDisposable {
+    [DllImport("hid.dll")] static extern void HidD_GetHidGuid(out Guid g);
+    [DllImport("hid.dll")] static extern bool HidD_GetPreparsedData(SafeFileHandle h, out IntPtr data);
+    [DllImport("hid.dll")] static extern bool HidD_FreePreparsedData(IntPtr data);
+    [DllImport("hid.dll")] static extern int HidP_GetCaps(IntPtr data, [Out] ushort[] caps);
+    [DllImport("hid.dll", SetLastError = true)] static extern bool HidD_SetOutputReport(SafeFileHandle h, byte[] b, int n);
+    [DllImport("hid.dll", SetLastError = true)] static extern bool HidD_GetFeature(SafeFileHandle h, byte[] b, int n);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Get_Device_Interface_List_SizeW(out int n, ref Guid g, string id, int flags);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Get_Device_Interface_ListW(ref Guid g, string id, [Out] char[] list, int n, int flags);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr sec, uint how, uint flags, IntPtr t);
+
+    const byte ID = 4;
+    const int TEXT = 63;
+    SafeFileHandle h;
+
+    // The touchpad's collection for the lines, or null.
+    public static Pad Find() {
+        Guid g;
+        int n;
+        HidD_GetHidGuid(out g);
+        if (CM_Get_Device_Interface_List_SizeW(out n, ref g, null, 0) != 0 || n < 2) return null;
+        var all = new char[n];
+        if (CM_Get_Device_Interface_ListW(ref g, null, all, n, 0) != 0) return null;
+        foreach (string path in new string(all).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries)) {
+            if (path.IndexOf("VID_1D50&PID_615F", StringComparison.OrdinalIgnoreCase) < 0) continue;
+            // Read and write, shared: Windows refuses that for its mouse and
+            // keyboard, which are not wanted.
+            var f = CreateFileW(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+            if (!f.IsInvalid && Ours(f)) return new Pad { h = f };
+            f.Dispose();
+        }
+        return null;
+    }
+
+    static bool Ours(SafeFileHandle f) {
+        IntPtr data;
+        if (!HidD_GetPreparsedData(f, out data)) return false;
+        var caps = new ushort[32]; // HIDP_CAPS: usage, usage page, input, output, feature length
+        try { HidP_GetCaps(data, caps); } finally { HidD_FreePreparsedData(data); }
+        return caps[1] == 0xFF4E && caps[3] == TEXT + 1 && caps[4] == 2;
+    }
+
+    // Whether its keys go to this PC. Throws when it has gone.
+    public bool InUse() {
+        var b = new byte[] { ID, 0 };
+        if (!HidD_GetFeature(h, b, b.Length)) throw new System.ComponentModel.Win32Exception();
+        return b[1] == 1;
+    }
+
+    public void Send(string text) {
+        for (int at = 0; at < text.Length; at += TEXT) {
+            var b = new byte[TEXT + 1];
+            b[0] = ID;
+            for (int i = 0; i < TEXT && at + i < text.Length; i++) b[i + 1] = (byte)(text[at + i] & 127);
+            if (!HidD_SetOutputReport(h, b, b.Length)) throw new System.ComponentModel.Win32Exception();
+        }
+    }
+
+    public void Dispose() { h.Dispose(); }
+}
+}
+'@
+$script:padReady = $false
+
+function Initialize-Pad {
+    try {
+        Add-Type -TypeDefinition $PAD_CS -ErrorAction Stop
+        $script:padReady = $true
+    } catch {
+        Write-Verbose "touchpad: $(Get-Reason $_)"
+    }
 }
 
 function ConvertTo-Panel([string]$text) {
@@ -6347,6 +6440,14 @@ if ($List) {
         Write-Output "$($c.Port): $what"
     }
     Write-Output ''
+    Initialize-Pad
+    $padUsb = if ($script:padReady) { [Nexus.Pad]::Find() }
+    Write-Output ('NEXUS Touchpad on USB (PID 615F): ' + $(
+        if (-not $padUsb) { 'none that takes these lines' }
+        elseif ($padUsb.InUse()) { 'in use by this PC <- the companion uses this' }
+        else { 'there, but its keys go elsewhere (its Output screen)' }))
+    if ($padUsb) { $padUsb.Dispose() }
+    Write-Output ''
     Write-Output 'Connected Bluetooth LE devices:'
     if (-not $script:bleReady) {
         Write-Output '  (Bluetooth is not available to this PowerShell)'
@@ -6355,6 +6456,7 @@ if ($List) {
         foreach ($d in Get-BleConnected) {
             $any = $true
             $has = $false
+            $pad = $null
             $script:bleBusy = $false
             try {
                 $le = [Windows.Devices.Bluetooth.BluetoothLEDevice]
@@ -6362,10 +6464,15 @@ if ($List) {
                 if ($dev) {
                     $got = Get-BleCharacteristic $dev 'Uncached'
                     $has = [bool]$got
+                    if (-not $got) {
+                        $pad = Get-BleCharacteristic $dev 'Uncached' $PAD_SERVICE $PAD_RX
+                        $got = $pad
+                    }
                     Close-BleLink @{ Device = $dev; Service = $(if ($got) { $got.Service }) }
                 }
             } catch {}
             $what = if ($has) { 'host link service <- the companion uses this' }
+                    elseif ($pad) { 'a touchpad of its own <- the companion uses this' }
                     elseif ($script:bleBusy) { 'host link service, in use (a companion is already running)' }
                     else { 'no host link service' }
             Write-Output "  $($d.Name): $what"
@@ -6417,6 +6524,12 @@ $script:moaned = @{}      # ports already complained about, so it is said once
 $script:waiting = $false
 $nextUsb = [datetime]::MinValue
 $nextBle = [datetime]::MinValue
+$padUsb = $null           # a touchpad on USB, whether or not it is in use
+$padUse = $false
+$padBle = $null           # and one over Bluetooth
+$nextPadUsb = [datetime]::MinValue
+$nextPadBle = [datetime]::MinValue
+$voiceBle = $false
 $lastClock = [datetime]::MinValue
 $lastNp = $null
 $lastNpAt = [datetime]::MinValue
@@ -6432,6 +6545,7 @@ $weatherAt = [datetime]::MinValue
 $lastWeather = ''
 Initialize-AppPage
 Initialize-Music
+Initialize-Pad
 
 # Buddy's state, kept whether or not it is on: a key pasted into gemini.json
 # while this runs turns it on at the next look, with no restart.
@@ -6460,7 +6574,7 @@ function Update-BuddyKey {
     Write-Output "buddy: Gemini ($script:GeminiModel)"
 }
 
-# To the dongle, every way it is reachable.
+# To the dongle, every way it is reachable, and to a touchpad without one.
 function Send-Lines($lines) {
     foreach ($name in @($open.Keys)) {
         # The voice relay's thread writes to this port too; the same lock
@@ -6500,7 +6614,36 @@ function Send-Lines($lines) {
             $script:nextBle = (Get-Date).AddSeconds($BLE_RESCAN)
         }
     }
+
+    $own = @(@($lines) -cmatch $PAD_LINES)
+    if (-not $own.Count) { return }
+    if ($padUsb -and $padUse) {
+        try {
+            $padUsb.Send(($own -join "`n") + "`n")
+            Write-Verbose "touchpad > $($own -join ' | ')"
+        } catch { Close-PadUsb $_ }
+    }
+    if ($padBle) {
+        try {
+            Send-BleLines $padBle $own
+            Write-Verbose "touchpad, bluetooth > $($own -join ' | ')"
+        } catch {
+            Write-Warning "touchpad, bluetooth lost: $(Get-Reason $_)"
+            Close-BleLink $padBle
+            $script:padBle = $null
+            $script:nextPadBle = (Get-Date).AddSeconds($BLE_RESCAN)
+        }
+    }
 }
+
+function Close-PadUsb($why) {
+    Write-Warning "touchpad on USB lost: $(Get-Reason $why)"
+    $padUsb.Dispose()
+    $script:padUsb = $null
+    $script:padUse = $false
+}
+
+function Test-AnyLink { [bool]($open.Count -or $ble -or $padBle -or ($padUsb -and $padUse)) }
 
 Update-BuddyKey
 if ($Buddy) {
@@ -6564,6 +6707,36 @@ try {
         }
     }
 
+    # A touchpad of its own on USB: asked every round whether its keys come
+    # here, and told everything when they begin to.
+    if ($useUsb -and $script:padReady) {
+        if (-not $padUsb -and (Get-Date) -ge $nextPadUsb) {
+            $nextPadUsb = (Get-Date).AddSeconds(3)
+            $padUsb = [Nexus.Pad]::Find()
+        }
+        if ($padUsb) {
+            try {
+                $was = $padUse
+                $padUse = $padUsb.InUse()
+                if ($padUse -and -not $was) {
+                    $fresh = $true
+                    Write-Output 'open touchpad on USB'
+                }
+            } catch { Close-PadUsb $_ }
+        }
+    }
+    # Not while Buddy talks over Bluetooth: looking holds up its mouth.
+    if ($useBle -and -not $padBle -and -not ($ble -and $voiceBle) -and (Get-Date) -ge $nextPadBle) {
+        $nextPadBle = (Get-Date).AddSeconds($BLE_RESCAN)
+        $busy = $script:bleBusy
+        $padBle = Find-BleLink $PAD_SERVICE $PAD_RX
+        $script:bleBusy = $busy -or $script:bleBusy
+        if ($padBle) {
+            $fresh = $true
+            Write-Output "open touchpad, bluetooth $($padBle.Name)"
+        }
+    }
+
     # The voice relay writes to whatever ports are open now. A new array
     # each time, so its thread never sees one half-changed. Over Bluetooth it
     # queues instead, for Send-VoiceBle.
@@ -6572,7 +6745,7 @@ try {
         $script:relay.BleOn = [bool]$ble
     }
 
-    if ($open.Count -eq 0 -and -not $ble) {
+    if (-not (Test-AnyLink)) {
         if (-not $script:waiting) {
             # Two different waits, and saying which saves a lot of
             # guessing: no dongle at all, or a dongle whose host link
@@ -6584,7 +6757,7 @@ try {
                 Write-Output ('dongle found over Bluetooth, but its host link service ' +
                               'is in use - is another copy running?')
             } else {
-                Write-Output 'waiting for the dongle'
+                Write-Output 'waiting for the dongle, or a touchpad'
             }
             $script:waiting = $true
         }
@@ -6740,8 +6913,10 @@ try {
     }
 
     # Buddy's lines go in the same write as the rest, so they share a packet.
+    # A touchpad alone has no face: Buddy answers, and remarks on nothing.
     if ($Buddy) {
-        foreach ($l in (Get-BuddyLines $cpu $used @($title.ToUpper(), $artist.ToUpper(), $playing))) {
+        $heard = @($title.ToUpper(), $artist.ToUpper(), $playing)
+        foreach ($l in (Get-BuddyLines $cpu $used $heard -ChatOnly:(-not ($open.Count -or $ble)))) {
             $lines.Add($l)
         }
         Send-BuddyMirror $lines
@@ -6749,7 +6924,7 @@ try {
 
     Send-Lines $lines
 
-    if ($open.Count -eq 0 -and -not $ble) {
+    if (-not (Test-AnyLink)) {
         # The dongle went away. Say so once, then wait for it to come back.
         Write-Output 'link lost; waiting for the dongle'
         $script:waiting = $true
@@ -6770,7 +6945,7 @@ try {
         if ($left -le 0) { break }
         $step = if ($ble -and $script:relay -and
                     ([DateTime]::UtcNow - $script:relay.HeardAt).TotalSeconds -lt 5) { 40 } else { 200 }
-        $cover = $coverQueue.Count -and -not $voiceBle -and ($open.Count -or $ble)
+        $cover = $coverQueue.Count -and -not $voiceBle -and (Test-AnyLink)
         if ($cover) { $step = 50 }
         Start-Sleep -Milliseconds ([int][math]::Min($left, $step))
         if ($cover) {
@@ -6794,6 +6969,14 @@ try {
     if ($ble) {
         try { Send-BleLines $ble $bye } catch {}
         Close-BleLink $ble
+    }
+    if ($padUsb) {
+        if ($padUse) { try { $padUsb.Send("X`n") } catch {} }
+        $padUsb.Dispose()
+    }
+    if ($padBle) {
+        try { Send-BleLines $padBle @('X') } catch {}
+        Close-BleLink $padBle
     }
     if ($script:chatUdp) { try { $script:chatUdp.Close() } catch {} }
     Write-Output 'stopped'

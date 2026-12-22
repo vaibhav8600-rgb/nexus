@@ -1243,6 +1243,22 @@ def companions():
         parts = guid.split('-')
         enc = '0x%s, 0x%s, 0x%s, 0x%s, 0x%sULL' % tuple(parts)
         ok(enc in ble_c, 'the %s UUID is the firmware\'s: %s' % (name, guid))
+    # A touchpad without a dongle: nexus-touchpad's ble_direct.c has these two.
+    ok("$PAD_SERVICE = [guid]'438c3e23-d558-48e9-b52f-12f300a5c396'" in ps
+       and "$PAD_RX = [guid]'cefe3bba-4361-425e-932e-6637fb5069f7'" in ps
+       and 'Find-BleLink $PAD_SERVICE $PAD_RX' in ps,
+       'a touchpad of its own has a Bluetooth service of its own: never '
+       'taken for the dongle')
+    lines = re.search(r"\$PAD_LINES = '([^']+)'", ps).group(1)
+    ok(all(re.match(lines, x) for x in ('T 1', 'X', 'Y', 'J 00AA', 'I 0000 0000 0000'))
+       and not any(re.match(lines, x) for x in ('E happy', 'S Hi', 'V 3', 'L 1', 'B 1'))
+       and '-cmatch $PAD_LINES' in ps,
+       "and gets every line but Buddy's")
+    ok('VID_1D50&PID_615F' in ps and 'caps[1] == 0xFF4E' in ps
+       and "PID_615F" not in ps.split('function Get-NexusPorts')[1].split('\n}\n')[0],
+       'over USB it is a HID device: the shortcut editor keeps the serial port')
+    ok('if ($padUse -and -not $was) {\n                    $fresh = $true' in ps,
+       'told everything when its keys begin to come here, and nothing before')
     ok("[ValidateSet('Auto', 'Usb', 'Ble')]" in ps
        and "[string]$Transport = 'Auto'" in ps,
        '-Transport Auto, Usb or Ble; Auto unless told otherwise')
@@ -1258,7 +1274,7 @@ def companions():
     find = ps.split('function Find-BleLink')[1].split('\n}\n')[0]
     ok("Get-BleCharacteristic $dev 'Cached'" in find
        and find.index("'Cached'") < find.index("'Uncached'")
-       and '$script:bleAsked[$d.Id] = $true' in find,
+       and '$script:bleAsked["$service $($d.Id)"] = $true' in find,
        'the dongle is looked for in what Windows remembers first - no radio '
        '- and each device asked over the air once a run')
     ok('GetDeviceSelectorFromConnectionStatus' in ps
