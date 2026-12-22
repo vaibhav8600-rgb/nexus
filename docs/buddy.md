@@ -164,7 +164,7 @@ picks up a key pasted in within 30 seconds.
 | `liveModel` | `gemini-3.8-live` | What `voice.cmd` talks to first (Windows); the rest of the chain follows it (see *When a model gives out*). |
 | `voice` | `Achernar` | The voice Buddy speaks in, one of Gemini Live's prebuilt voices. Achernar is soft and calm; `Vindemiatrix`, `Sulafat`, `Despina` and `Aoede` are other gentle ones. |
 | `headset` | `false` | `true` keeps the mic open while Buddy talks, so you can cut in. Only with a headset: speakers echo. |
-| `city` | - | Where the weather is for, e.g. `"Pune"`. Without it, Windows' own location (Settings > Privacy > Location, on for desktop apps). |
+| `city` | - | Where the weather is for, e.g. `"Pune"`. Without it, Windows' own location (Settings > Privacy > Location, on for desktop apps). A city set here also goes on a [NEXUS Touchpad](host-link.md#nexus-touchpad)'s dashboard. |
 
 Everything but `key` is optional. The `GEMINI_API_KEY` environment variable works too and
 wins over the file; `--gemini-model` / `-GeminiModel` wins over `model`. The
@@ -428,7 +428,8 @@ spoken one, in a voice conversation, sends its numbers for that answer
 of the three apps using the most memory. What you asked Buddy to remember
 goes into its prompt; a picture of the screen or camera goes only when you
 ask it to look, and the window notes each one. The weather asks Open-Meteo
-for your city or location, and nothing else. Never keystrokes, window titles
+for your city or location, and nothing else; when you ask, and every half
+hour for a NEXUS Touchpad's dashboard if you set a city. Never keystrokes, window titles
 or files, and the screen only in a picture you asked for. The dongle sends
 nothing back at all.
 

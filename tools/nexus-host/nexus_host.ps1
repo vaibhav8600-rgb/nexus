@@ -72,6 +72,7 @@ $TEXT_MAX = 39          # NEXUS_HOST_TEXT - 1; the dongle truncates anyway
 $CLOCK_EVERY = 10
 $NP_EVERY = 10          # seconds between resends of the track, changed or not
 $COVER_EVERY = 30       # and of its cover, 3 KB: the dongle keeps what it has
+$WEATHER_EVERY = 1800    # between looks at the weather, for the touchpad
 $COVER_LINES = 3        # of the cover at a time, 50 ms apart: the dongle holds 512 bytes
 
 # The host link's Bluetooth service (docs/host-link.md): one characteristic,
@@ -626,8 +627,9 @@ function ConvertTo-Panel([string]$text) {
 # Title, artist - each already folded - and whether it is playing (1) or
 # paused (0). Two empty strings and 0 for nothing.
 # Where it is, in seconds, and how long (0: not said) go in $script:npAt, and
-# its picture, unread, in $script:npThumb.
+# its picture, unread, in $script:npThumb; its album in $script:npAlbum.
 $script:npAt = @(0, 0)
+$script:npAlbum = ''
 $script:npThumb = $null
 
 function Get-Position($line, $playing, $now = [DateTimeOffset]::Now) {
@@ -643,6 +645,7 @@ function Get-Position($line, $playing, $now = [DateTimeOffset]::Now) {
 
 function Get-NowPlaying {
     $script:npAt = @(0, 0)
+    $script:npAlbum = ''
     $script:npThumb = $null
     if (-not $script:npReady) { return @('', '', 0) }
     try {
@@ -669,6 +672,7 @@ function Get-NowPlaying {
         # that has a dash in it.
         $playing = if ($session.GetPlaybackInfo().PlaybackStatus -eq 'Playing') { 1 } else { 0 }
         $script:npThumb = $p.Thumbnail
+        $script:npAlbum = ConvertTo-Panel "$($p.AlbumTitle)"
         try { $script:npAt = Get-Position $session.GetTimelineProperties() $playing } catch {}
         return @((ConvertTo-Panel "$($p.Title)"), (ConvertTo-Panel "$($p.Artist)"), $playing)
     } catch {
@@ -1867,10 +1871,36 @@ public static class Machine {
 // The weather, for "what's the weather?": from Open-Meteo, free and with no
 // key, so it costs no Gemini quota. Where: gemini.json's "city", looked up by
 // Open-Meteo's geocoder, else Windows' own location (Set-WeatherPlace). Only
-// that place goes out, and only when asked.
+// that place goes out, and only when asked - or every half hour for the
+// touchpad's dashboard, once a "city" is set: Windows' location never is.
 public static class Weather {
     public static string City = "";
     public static double Lat = double.NaN, Lon = double.NaN;
+
+    // The last reading as the touchpad's line, and when it was taken.
+    public static volatile string Line = "";
+    static DateTime lineAt = DateTime.MinValue;
+    static int busy;
+
+    // A fresh Line, soon: never waits. One that has gone two hours without a
+    // new reading is no longer the weather.
+    public static void Refresh() {
+        if (DateTime.UtcNow - lineAt > TimeSpan.FromHours(2)) Line = "";
+        if (Interlocked.Exchange(ref busy, 1) == 1) return;
+        Thread t = new Thread(delegate () {
+            try { Now(); } catch { } finally { busy = 0; }
+        });
+        t.IsBackground = true;
+        t.Start();
+    }
+
+    // What the touchpad has a picture for: 1 clear, 2 partly cloudy, 3 cloud,
+    // 4 fog, 5 rain, 6 snow, 7 storm; and 8 more at night.
+    public static int Icon(int code, bool day) {
+        int i = code == 0 ? 1 : code <= 2 ? 2 : code == 3 ? 3 : code <= 48 ? 4 :
+                code >= 95 ? 7 : (code >= 71 && code <= 77) || code >= 85 ? 6 : 5;
+        return day ? i : i + 8;
+    }
 
     static string Get(string url) {
         ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
@@ -1934,7 +1964,7 @@ public static class Weather {
             throw new Exception("no location - put \"city\" in gemini.json, or turn on Windows location for desktop apps");
         Dictionary<string, object> w = json.DeserializeObject(Get(string.Format(CultureInfo.InvariantCulture,
             "https://api.open-meteo.com/v1/forecast?latitude={0:0.###}&longitude={1:0.###}" +
-            "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m" +
+            "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,is_day" +
             "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max" +
             "&forecast_days=2&timezone=auto", lat, lon))) as Dictionary<string, object>;
         Dictionary<string, object> cur = Get(w, "current") as Dictionary<string, object>;
@@ -1956,6 +1986,12 @@ public static class Weather {
             if (rain != null) x["rain_chance_percent"] = (int)Num(rain);
             d[when[i]] = x;
         }
+        Dictionary<string, object> today = d["today"] as Dictionary<string, object>;
+        Line = string.Format(CultureInfo.InvariantCulture, "Y {0} {1} {2} {3} {4}",
+            (int)(double)d["temperature_c"], (int)(double)today["high_c"], (int)(double)today["low_c"],
+            Icon((int)Num(Get(cur, "weather_code")), Num(Get(cur, "is_day")) != 0),
+            place.Split(',')[0]).Trim();
+        lineAt = DateTime.UtcNow;
         return d;
     }
 
@@ -6307,6 +6343,8 @@ $lastVol = -1
 $coverLook = [datetime]::MinValue     # until then a cover may still be coming
 $coverAgain = [datetime]::MinValue
 $coverQueue = New-Object System.Collections.Queue
+$weatherAt = [datetime]::MinValue
+$lastWeather = ''
 Initialize-AppPage
 Initialize-Music
 
@@ -6515,7 +6553,9 @@ try {
 
     try {
         if ($script:memInfo) {
-            $used = 100 * (1 - $script:memInfo.AvailablePhysicalMemory / $script:memInfo.TotalPhysicalMemory)
+            $free = $script:memInfo.AvailablePhysicalMemory
+            $used = 100 * (1 - $free / $script:memInfo.TotalPhysicalMemory)
+            $lines.Add('G ' + [int][math]::Round($free / 1GB * 10))   # tenths of a GB
         } elseif (-not $voiceBle) {
             $os = Get-CimInstance Win32_OperatingSystem
             $used = 100 * (1 - $os.FreePhysicalMemory / $os.TotalVisibleMemorySize)
@@ -6524,7 +6564,7 @@ try {
     } catch {}
 
     $title, $artist, $playing = Get-NowPlaying
-    $np = "$title|$artist|$playing"
+    $np = "$title|$artist|$script:npAlbum|$playing"
     # When it changes, and every $NP_EVERY seconds whether it has or not. The
     # link is one way: when you switch the keyboard to another host and back,
     # the dongle forgets the track, and nothing can tell this script to say
@@ -6549,12 +6589,27 @@ try {
     if ($npDue) {
         $lines.Add("N $title")
         $lines.Add("A $artist")
+        $lines.Add("Q $script:npAlbum")
         # Playing or paused: the dongle moves its level bars only while
         # a track plays. Firmware from before P ignores it.
         $lines.Add("P $playing")
         $lastNp = $np
         $lastNpAt = Get-Date
         $lastPage = $null   # and the page with it
+    }
+    # The weather, for the touchpad's dashboard: only for a city its owner
+    # has set, and read on a thread of its own.
+    if (('NexusVoice.Weather' -as [type]) -and [NexusVoice.Weather]::City) {
+        if ((Get-Date) -ge $weatherAt) {
+            [NexusVoice.Weather]::Refresh()
+            # Nothing yet: again in a minute.
+            $weatherAt = (Get-Date).AddSeconds($(if ([NexusVoice.Weather]::Line) { $WEATHER_EVERY } else { 60 }))
+        }
+        $weather = [NexusVoice.Weather]::Line
+        if ($npDue -or $weather -ne $lastWeather) {
+            $lines.Add($(if ($weather) { ConvertTo-Panel $weather } else { 'Y' }))
+            $lastWeather = $weather
+        }
     }
     # The cover: read for a few rounds after a change, as players are slow to
     # swap it, then now and then. Queued, and sent between the rounds below;

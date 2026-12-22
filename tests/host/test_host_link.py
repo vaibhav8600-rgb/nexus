@@ -1159,7 +1159,7 @@ def companions():
        'and the title and artist separately')
     ok('$lines.Add("P $playing")' in ps
        and "PlaybackStatus -eq 'Playing') { 1 } else { 0 }" in ps
-       and '$np = "$title|$artist|$playing"' in ps,
+       and '$np = "$title|$artist|$script:npAlbum|$playing"' in ps,
        'and P, from the session\'s own playback status, resent when it '
        'changes')
     ok("'X'" in ps, 'says X on the way out')
@@ -1173,6 +1173,15 @@ def companions():
        'does')
 
     print('\nThe track and the app\'s page, for a NEXUS Touchpad')
+    ok('$lines.Add("Q $script:npAlbum")' in ps
+       and ps.index('$lines.Add("Q ') < ps.index('$lines.Add("P $playing")'),
+       'the album as Q, before P ends the track')
+    weather = ps.split('# has set, and read on a thread')[1][:400]
+    ok('[NexusVoice.Weather]::City)' in weather
+       and '[NexusVoice.Weather]::Refresh()' in weather
+       and '::Now()' not in weather,
+       'the weather is looked up only for a city the owner set, and never '
+       'on the loop\'s own thread')
     page = ps.split('function Get-AppPage {')[1].split('\n}\n')[0]
     ok('$lines.Add("W $page")' in ps and '$lastPage = $null   # and the page' in ps,
        'the page goes as W, when it changes and with every resend of the '
@@ -1194,9 +1203,10 @@ def companions():
            link, 'static void stale_work_fn(struct k_work *work)\n{'),
        'a companion that quits, or another host, takes its track with it; '
        'one that is only quiet gets it back with its next line')
-    ok("case 'O':\n\tcase 'I':\n\tcase 'J':" in parse,
-       'the place in the track, the volume and the cover are for the '
-       'touchpad alone')
+    ok("case 'O':\n\tcase 'I':\n\tcase 'J':\n\tcase 'Q':\n\tcase 'G':"
+       "\n\tcase 'Y':" in parse,
+       'the place in the track, the volume, the cover, the album, the free '
+       'memory and the weather are for the touchpad alone')
     ring = int(re.search(r'#define HOST_RING_SIZE (\d+)',
                          read('src', 'host', 'host_priv.h')).group(1))
     at_once = int(re.search(r'^\$COVER_LINES = (\d+)', ps, re.M).group(1))

@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include <nexus/host.h>
+#include <nexus/status.h>
 #include <zmk/behavior.h>
 #include <zmk/split/central.h>
 
@@ -25,16 +26,20 @@
  * and drops the oldest when a sixth comes. */
 #define GAP_MS 25
 
+/* The load moves every second; it goes no more often than this. */
+#define LOAD_GAP_MS 3000
+
 /* The cover's blocks: about 3 s for all of it. The touchpad's link is polled
  * every 7.5 ms whether or not there is something to say. */
 #define COVER_GAP_MS 12
 /* None while the pointer moves, and this long after. */
 #define COVER_HOLD_MS 300
 
-static struct host_pad g_pad = { .volume = 255, .clock = UINT32_MAX };
+static struct host_pad g_pad = HOST_PAD_NOTHING;
 static struct host_cover g_cover;
 static int64_t g_pos_at;      /* when g_pad.pos was right */
-static uint8_t g_at;
+static uint8_t g_at = HOST_PAD_DONE;
+static int64_t g_load_at;     /* when the load last went */
 static uint16_t g_block = HOST_COVER_BLOCKS; /* the next one to go */
 
 static atomic_t g_asked;      /* what the touchpad asked for; 0: nothing */
@@ -78,6 +83,16 @@ static void send_work_fn(struct k_work *work)
 
 	now.pos = pos_now();
 	now.clock = nexus_host_clock();
+	now.day = nexus_host_day();
+	if (now.day == UINT32_MAX) {
+		now.day = 0;
+	}
+
+	const struct nexus_status *st = nexus_status_get();
+
+	now.out = st->endpoint == NEXUS_ENDPOINT_USB   ? 1U
+		  : st->endpoint == NEXUS_ENDPOINT_BLE ? 2U + st->bt_profile
+						       : 0U;
 	if (host_pad_next(&now, &g_at, &m)) {
 		send(&m, true, GAP_MS);
 		return;
@@ -135,6 +150,20 @@ static void send_all(void)
 	k_work_reschedule_for_queue(nexus_workq(), &g_send, K_MSEC(GAP_MS));
 }
 
+/* The numbers alone, if nothing is on its way: a cover is not put off for
+ * them, and the next full round has them anyway. */
+static void send_load(void)
+{
+	int64_t now = k_uptime_get();
+
+	if (g_at == HOST_PAD_DONE && now - g_load_at >= LOAD_GAP_MS &&
+	    (g_block >= HOST_COVER_BLOCKS || !g_pad.ready)) {
+		g_load_at = now;
+		g_at = HOST_PAD_NUMBERS;
+		k_work_reschedule_for_queue(nexus_workq(), &g_send, K_NO_WAIT);
+	}
+}
+
 /* Into dst, if it is another text. */
 static bool take(char dst[HOST_PAD_TEXT], const char *src)
 {
@@ -163,6 +192,22 @@ void host_touchpad_line(char key, const char *val)
 		break;
 	case 'A':
 		news |= take(g_pad.artist, val);
+		break;
+	case 'Q':
+		news |= take(g_pad.album, val);
+		break;
+	case 'C':
+		g_pad.cpu = host_pad_alone(val, 100, 255);
+		send_load();
+		break;
+	case 'M':
+		g_pad.mem = host_pad_alone(val, 100, 255);
+		break;
+	case 'G':
+		g_pad.mem_free = host_pad_alone(val, UINT16_MAX, 0);
+		break;
+	case 'Y':
+		news |= host_pad_weather(&g_pad, val);
 		break;
 	case 'P':
 		/* The last of the track's three lines. Sent on even when
@@ -217,7 +262,7 @@ void host_touchpad_quiet(void)
 void host_touchpad_forget(void)
 {
 	host_touchpad_quiet();
-	g_pad = (struct host_pad){ .volume = 255, .clock = UINT32_MAX };
+	g_pad = HOST_PAD_NOTHING;
 	g_cover.got = 0;
 	g_block = HOST_COVER_BLOCKS;
 }

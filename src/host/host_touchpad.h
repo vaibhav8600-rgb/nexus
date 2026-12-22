@@ -1,7 +1,7 @@
 /*
  * What the NEXUS Touchpad is told about the host: the track playing with its
- * cover, the volume, the time, and which of its shortcut pages fits the app
- * in front. RTOS-free, so tests/host/test_host_touchpad.c can run it.
+ * cover, the volume, the time and date, the host's load, the weather, and
+ * which of its shortcut pages fits the app in front. RTOS-free, so tests/host/test_host_touchpad.c can run it.
  *
  * It travels as presses of a behavior on the touchpad ("tp_host", in its own
  * module: src/host_info.h there reads what this writes): ZMK already carries
@@ -10,6 +10,8 @@
  *
  *     position 0x00 + n: the title's characters 8n to 8n + 7
  *     position 0x10 + n: the artist's
+ *     position 0x30 + n: the album's
+ *     position 0x40 + n: those of the weather's place, 16 at most
  *     position 0x21:     param1: seconds into the track, and its length (0:
  *                        not known), 16 bits each. param2: the time of day
  *                        in seconds, 17 bits (all ones: not known), and in
@@ -18,6 +20,16 @@
  *                        controls' colour. param2: the colour behind them,
  *                        and bit 16 when the cover is here to be asked for.
  *                        Colours are RGB565.
+ *     position 0x23:     param1: the processor's load and the memory used,
+ *                        0-100 (255: not known), 8 bits each, and the memory
+ *                        free in tenths of a GB (0: not known). param2: the
+ *                        date in days since 1970 (0: not known), 24 bits, and
+ *                        where the dongle's keys go: 1 USB, 2 + n Bluetooth
+ *                        profile n, 0 nowhere.
+ *     position 0x24:     param1: the temperature, the day's high and its low
+ *                        in degrees C, a signed byte each (-128: no weather),
+ *                        and the sky, as the companion's Y line has it
+ *                        (docs/host-link.md).
  *     position 0x20:     that was all of it. param1's first byte: bit 0 a
  *                        companion is linked, bit 1 playing. Its second:
  *                        the page, from 1, or 0 for none.
@@ -38,7 +50,15 @@
 /* NEXUS_HOST_TEXT, and a whole number of messages. */
 #define HOST_PAD_TEXT 40
 
+#define HOST_PAD_PLACE 16
+
 #define HOST_PAD_ASK 0x4e58
+
+/* The first message after the texts: from here on, what changes by itself. */
+#define HOST_PAD_NUMBERS 0x21
+#define HOST_PAD_DONE 0xff
+
+#define HOST_PAD_NO_TEMP (-128)
 
 #define HOST_COVER_BLOCKS 256
 #define HOST_COVER_PART 48 /* bytes a line carries */
@@ -54,6 +74,8 @@ struct host_pad {
 	 * has it. NULs to the end. */
 	char title[HOST_PAD_TEXT];
 	char artist[HOST_PAD_TEXT];
+	char album[HOST_PAD_TEXT];
+	char place[HOST_PAD_PLACE];
 	bool link;
 	bool paused;
 	uint8_t page;
@@ -62,36 +84,58 @@ struct host_pad {
 	uint32_t clock;
 	uint16_t cover, accent, hue;
 	bool ready;
+	uint8_t cpu, mem;
+	uint16_t mem_free;
+	uint32_t day;
+	uint8_t out;
+	int8_t temp, high, low;
+	uint8_t sky;
 };
+
+/* Nothing known yet. */
+#define HOST_PAD_NOTHING                                                       \
+	((struct host_pad){ .volume = 255,                                     \
+			    .clock = UINT32_MAX,                               \
+			    .cpu = 255,                                        \
+			    .mem = 255,                                        \
+			    .temp = HOST_PAD_NO_TEMP })
 
 struct host_pad_msg {
 	uint32_t position, param1, param2;
 };
 
 /* A host string, cut to size, without what is not printable ASCII. */
-static inline void host_pad_text(char dst[HOST_PAD_TEXT], const char *src)
+static inline void host_pad_cut(char *dst, size_t size, const char *src)
 {
 	size_t n = 0;
 
-	memset(dst, 0, HOST_PAD_TEXT);
-	for (; *src && n < HOST_PAD_TEXT - 1U; src++) {
+	memset(dst, 0, size);
+	for (; *src && n < size - 1U; src++) {
 		if (*src >= ' ' && *src <= '~') {
 			dst[n++] = *src;
 		}
 	}
 }
 
+static inline void host_pad_text(char dst[HOST_PAD_TEXT], const char *src)
+{
+	host_pad_cut(dst, HOST_PAD_TEXT, src);
+}
+
 /*
- * The message at @p *at, which starts at 0 and is moved to the next one. A
- * text stops at the message its NUL is in. False once the last is out.
+ * The message at @p *at, its position, which is moved to the next one: the
+ * texts from 0, then the numbers from HOST_PAD_NUMBERS. A text stops at the
+ * message its NUL is in. False once the last is out.
  */
 static inline bool host_pad_next(const struct host_pad *h, uint8_t *at,
 				 struct host_pad_msg *m)
 {
+	const char *s;
+	uint8_t after;
+
 	*m = (struct host_pad_msg){ .position = *at };
 	switch (*at) {
-	case 0x20: /* after the artist; 0x20 itself goes last */
-		m->position = 0x21;
+	case 0x21:
 		m->param1 = h->pos | (uint32_t)h->len << 16;
 		m->param2 = (h->clock & 0x1FFFF) | (uint32_t)h->volume << 24;
 		*at = 0x22;
@@ -102,29 +146,52 @@ static inline bool host_pad_next(const struct host_pad *h, uint8_t *at,
 		*at = 0x23;
 		return true;
 	case 0x23:
-		m->position = 0x20;
-		m->param1 = (h->link ? 1U : 0U) | (h->paused ? 0U : 2U) |
-			    (uint32_t)h->page << 8;
+		m->param1 = h->cpu | (uint32_t)h->mem << 8 |
+			    (uint32_t)h->mem_free << 16;
+		m->param2 = (h->day & 0xFFFFFF) | (uint32_t)h->out << 24;
 		*at = 0x24;
 		return true;
 	case 0x24:
+		m->param1 = (uint8_t)h->temp | (uint32_t)(uint8_t)h->high << 8 |
+			    (uint32_t)(uint8_t)h->low << 16 |
+			    (uint32_t)h->sky << 24;
+		*at = 0x20;
+		return true;
+	case 0x20:
+		m->param1 = (h->link ? 1U : 0U) | (h->paused ? 0U : 2U) |
+			    (uint32_t)h->page << 8;
+		*at = HOST_PAD_DONE;
+		return true;
+	case HOST_PAD_DONE:
 		return false;
 	default:
 		break;
 	}
 
-	const char *s = (*at & 0x10 ? h->artist : h->title) +
-			(*at & 0x0F) * 8;
-
+	switch (*at & 0xF0) {
+	case 0x00:
+		s = h->title;
+		after = 0x10;
+		break;
+	case 0x10:
+		s = h->artist;
+		after = 0x30;
+		break;
+	case 0x30:
+		s = h->album;
+		after = 0x40;
+		break;
+	default:
+		s = h->place;
+		after = HOST_PAD_NUMBERS;
+		break;
+	}
+	s += (*at & 0x0F) * 8;
 	for (int i = 0; i < 4; i++) {
 		m->param1 |= (uint32_t)(uint8_t)s[i] << (8 * i);
 		m->param2 |= (uint32_t)(uint8_t)s[4 + i] << (8 * i);
 	}
-	if (s[7] == '\0') {
-		*at = (*at & 0x10) + 0x10;
-	} else {
-		(*at)++;
-	}
+	*at = s[7] == '\0' ? after : *at + 1;
 	return true;
 }
 
@@ -142,6 +209,49 @@ static inline bool host_pad_number(const char **s, uint32_t max, uint32_t *to)
 	}
 	*s = *p ? p + 1 : p;
 	*to = v;
+	return true;
+}
+
+/* A number alone, or @p none. */
+static inline uint32_t host_pad_alone(const char *val, uint32_t max,
+				      uint32_t none)
+{
+	uint32_t v;
+
+	return host_pad_number(&val, max, &v) && !*val ? v : none;
+}
+
+/* "Y <now> <high> <low> <sky> <place>", degrees C; "Y" alone: no weather.
+ * True if that is news; false, and nothing taken, if it is not weather. */
+static inline bool host_pad_weather(struct host_pad *h, const char *val)
+{
+	int8_t t[3] = { HOST_PAD_NO_TEMP, 0, 0 };
+	uint32_t v = 0;
+	char place[HOST_PAD_PLACE];
+
+	for (int i = 0; *val && i < 3; i++) {
+		bool below = *val == '-';
+
+		val += below;
+		if (!host_pad_number(&val, 99, &v)) {
+			return false;
+		}
+		t[i] = (int8_t)(below ? -(int)v : (int)v);
+		v = 16; /* past any sky: the line must go on */
+	}
+	if (v && (!host_pad_number(&val, 15, &v) || v == 0)) {
+		return false;
+	}
+	host_pad_cut(place, sizeof(place), val);
+	if (h->temp == t[0] && h->high == t[1] && h->low == t[2] &&
+	    h->sky == v && !memcmp(h->place, place, sizeof(place))) {
+		return false;
+	}
+	h->temp = t[0];
+	h->high = t[1];
+	h->low = t[2];
+	h->sky = (uint8_t)v;
+	memcpy(h->place, place, sizeof(place));
 	return true;
 }
 

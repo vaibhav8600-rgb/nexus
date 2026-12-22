@@ -268,16 +268,19 @@ nice!nano dongle with both transports and Remote Input built in).
 ## NEXUS Touchpad
 
 With a [NEXUS Touchpad](https://github.com/vaibhav8600-rgb/nexus-touchpad) as
-the third split peripheral, the dongle passes three things on to it
+the third split peripheral, the dongle passes four things on to it
 (`CONFIG_NEXUS_HOST_TOUCHPAD`, on by itself once
 `CONFIG_ZMK_SPLIT_BLE_CENTRAL_PERIPHERALS` is 3):
 
 - **The track**, title and artist, at the top of its shortcut pages. Grey
   while paused.
 - **Its music screen**: where the track is and how long, the volume, the time,
-  and the track's cover with two colours picked from it. Windows only too:
-  with the Python companion the screen shows title and artist in its own
-  colours.
+  the album, and the track's cover with two colours picked from it. Windows
+  only: with the Python companion the screen shows title and artist in its
+  own colours.
+- **Its dashboard**: the time and date, CPU load, memory used and free, where
+  the dongle's keys go, and the weather. The free memory and the weather are
+  the Windows companion's; the weather only once you name a place (below).
 - **The page for the app in front.** Switch to VS Code and an open shortcut
   pad turns to Developer; switch to Spotify and it turns to Media. It turns
   once, when the app changes, so you can still swipe to another page. It
@@ -299,13 +302,26 @@ switch would turn the page twice. Names are the
 program's, as Task Manager's Details tab has them, without `.exe`. A saved
 change counts at once.
 
+For the weather, put a city in `%LOCALAPPDATA%\NEXUS\gemini.json` and start
+the companion again. No Gemini key is needed for it:
+
+```json
+{ "city": "London" }
+```
+
+The PC then asks [Open-Meteo](https://open-meteo.com) every half hour, with
+that city and nothing else. Without a city it never asks for the dashboard,
+and Windows' own location is not used for it. A reading older than two hours
+is taken away rather than shown.
+
 Only the page's number leaves the companion. The app's name is not sent, not
 logged, and never told to Buddy.
 
 It reaches the touchpad as presses of a behavior of its own, which ZMK
 already carries to a peripheral: eight characters a message, a few messages
 when something changes and again every ten seconds, so a touchpad that was
-asleep catches up.
+asleep catches up. The load goes every three seconds, five messages, and
+waits while a cover is on its way.
 
 The cover is made small on the PC, 64 x 64 pixels in 2 KB, and kept in the
 dongle's memory until the next one. The touchpad asks for it, and it goes 8
@@ -327,6 +343,9 @@ firmware without breaking it.
 | `M 62` | Memory used, 0-100. Drawn as `RAM`. |
 | `N So What` | The track title. Empty clears it. Truncated at 39 characters. |
 | `A Miles Davis` | Its artist, the same way. |
+| `Q Kind of Blue` | Its album, the same way, sent before `P`. For a NEXUS Touchpad, as `G` and `Y` are. |
+| `G 66` | Memory free, in tenths of a GB. |
+| `Y 27 31 19 2 London` | The weather: the temperature, the day's high and low in degrees C, the sky (`1` clear, `2` partly cloudy, `3` cloud, `4` fog, `5` rain, `6` snow, `7` storm; 8 more at night), and the place, 15 characters at most. `Y` alone: none. |
 | `P 1` | Playing (`1`) or paused (`0`). The level bars move only while it plays. Never sent means playing. |
 | `W 4` | The shortcut page that fits the app in front, for a [NEXUS Touchpad](#nexus-touchpad), 1 to 9. `0` means none. |
 | `O 84 232 55` | Where the track is and how long, in seconds, and the PC's volume, 0-100. A length of `0`, or a volume of `255`, is not known. For a NEXUS Touchpad, as `I` and `J` are. |

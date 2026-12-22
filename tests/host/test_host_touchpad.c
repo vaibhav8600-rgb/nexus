@@ -21,7 +21,7 @@
  * Returns how many messages it took. */
 static int round_trip(const struct host_pad *h)
 {
-	char got[2][HOST_PAD_TEXT];
+	char got[5][HOST_PAD_TEXT];
 	struct host_pad_msg m;
 	uint8_t at = 0;
 	int n = 0;
@@ -29,7 +29,7 @@ static int round_trip(const struct host_pad *h)
 
 	memset(got, '#', sizeof(got));
 	while (host_pad_next(h, &at, &m)) {
-		CHECK(++n <= 13);
+		CHECK(++n <= 22);
 		last = m.position;
 		if (m.position == 0x20) {
 			CHECK((m.param1 & 1) == h->link);
@@ -51,7 +51,23 @@ static int round_trip(const struct host_pad *h)
 			CHECK(m.param2 >> 16 == h->ready);
 			continue;
 		}
-		CHECK(m.position < 0x20);
+		if (m.position == 0x23) {
+			CHECK((m.param1 & 0xFF) == h->cpu);
+			CHECK((m.param1 >> 8 & 0xFF) == h->mem);
+			CHECK(m.param1 >> 16 == h->mem_free);
+			CHECK((m.param2 & 0xFFFFFF) == h->day);
+			CHECK(m.param2 >> 24 == h->out);
+			continue;
+		}
+		if (m.position == 0x24) {
+			CHECK((int8_t)m.param1 == h->temp);
+			CHECK((int8_t)(m.param1 >> 8) == h->high);
+			CHECK((int8_t)(m.param1 >> 16) == h->low);
+			CHECK(m.param1 >> 24 == h->sky);
+			continue;
+		}
+		CHECK(m.position < 0x20 ||
+		      (m.position >= 0x30 && m.position < 0x42));
 		char *to = got[m.position >> 4] + (m.position & 15) * 8;
 
 		CHECK((m.position & 15) < HOST_PAD_TEXT / 8);
@@ -62,6 +78,7 @@ static int round_trip(const struct host_pad *h)
 	}
 	CHECK(last == 0x20);
 	CHECK(!strcmp(got[0], h->title) && !strcmp(got[1], h->artist));
+	CHECK(!strcmp(got[3], h->album) && !strcmp(got[4], h->place));
 	return n;
 }
 
@@ -104,9 +121,38 @@ static void test_play(void)
 	CHECK(host_pad_play(&h, "0 65535 255") && h.volume == 255);
 }
 
+static void test_weather(void)
+{
+	static const char *const bad[] = {
+		" ", "27", "27 31", "27 31 19", "27 31 19 ", "27 31 19 0 X",
+		"27 31 19 16 X", "- 31 19 2 X", "100 31 19 2 X",
+		"27 31 19 2X", "--5 31 19 2 X", "x",
+	};
+	struct host_pad h = HOST_PAD_NOTHING;
+
+	CHECK(!host_pad_weather(&h, "")); /* none, as before */
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		CHECK(!host_pad_weather(&h, bad[i]));
+		CHECK(h.temp == HOST_PAD_NO_TEMP && !h.sky && !h.place[0]);
+	}
+	CHECK(host_pad_weather(&h, "-5 0 -12 14 Some Town"));
+	CHECK(h.temp == -5 && h.high == 0 && h.low == -12 && h.sky == 14);
+	CHECK(!strcmp(h.place, "Some Town"));
+	CHECK(!host_pad_weather(&h, "-5 0 -12 14 Some Town"));
+	CHECK(host_pad_weather(&h, "27 31 19 2") && !h.place[0]);
+	CHECK(host_pad_weather(&h, "") && h.temp == HOST_PAD_NO_TEMP);
+
+	CHECK(host_pad_alone("37", 100, 255) == 37);
+	CHECK(host_pad_alone("101", 100, 255) == 255);
+	CHECK(host_pad_alone("37 ", 100, 255) == 37);
+	CHECK(host_pad_alone("37 1", 100, 255) == 255);
+	CHECK(host_pad_alone("", 100, 255) == 255);
+}
+
 static void test_cover(void)
 {
-	static uint8_t bc1[HOST_COVER_PARTS * HOST_COVER_PART];
+	/* A part more than a cover has: one past the end is offered too. */
+	static uint8_t bc1[(HOST_COVER_PARTS + 1) * HOST_COVER_PART];
 	struct host_pad h = { .link = true };
 	struct host_cover c = { .got = 0 };
 	char line[80], torn[80];
@@ -141,7 +187,7 @@ static void test_cover(void)
 		part(line, bc1, i * 5 % HOST_COVER_PARTS);
 		CHECK(host_pad_part(&h, &c, line) == (i == HOST_COVER_PARTS - 1));
 	}
-	CHECK(h.ready && !memcmp(c.bc1, bc1, sizeof(bc1)));
+	CHECK(h.ready && !memcmp(c.bc1, bc1, sizeof(c.bc1)));
 	for (int n = 0; n < HOST_COVER_BLOCKS; n++) {
 		struct host_pad_msg m = host_cover_block(&c, (uint8_t)n);
 
@@ -167,7 +213,7 @@ int main(void)
 
 	host_pad_text(h.title, "So What");
 	host_pad_text(h.artist, "Miles Davis");
-	CHECK(round_trip(&h) == 6);
+	CHECK(round_trip(&h) == 10);
 	h.pos = 84;
 	h.len = 65535;
 	h.clock = UINT32_MAX;
@@ -176,18 +222,40 @@ int main(void)
 	h.accent = 0xA37F;
 	h.hue = 0x69D6;
 	h.ready = true;
+	h.cpu = 37;
+	h.mem = 255;
+	h.mem_free = 65535;
+	h.day = 20709;
+	h.out = 6;
+	h.temp = -5;
+	h.high = 99;
+	h.low = -99;
+	h.sky = 15;
+	host_pad_cut(h.place, sizeof(h.place), "Abcdefghijklmnopq");
+	CHECK(strlen(h.place) == HOST_PAD_PLACE - 1);
 
 	/* Every length, on and either side of a message's eight. */
 	memset(longest, 0, sizeof(longest));
 	for (size_t n = 0; n < sizeof(longest) - 1; n++) {
 		host_pad_text(h.title, longest);
 		host_pad_text(h.artist, longest);
+		host_pad_text(h.album, longest);
 		CHECK(strlen(h.title) == (n < 39 ? n : 39));
 		h.paused = n & 1;
 		round_trip(&h);
 		longest[n] = (char)('a' + n % 26);
 	}
-	CHECK(round_trip(&h) == 13);
+	CHECK(round_trip(&h) == 22);
+
+	/* The numbers alone. */
+	uint8_t at = HOST_PAD_NUMBERS;
+	struct host_pad_msg m;
+	int n = 0;
+
+	while (host_pad_next(&h, &at, &m)) {
+		n++;
+	}
+	CHECK(n == 5 && m.position == HOST_PAD_DONE);
 
 	/* Nothing the font cannot draw; the case kept. */
 	host_pad_text(h.title, "Sigur R\xC3\xB3s \x01~");
@@ -195,9 +263,10 @@ int main(void)
 
 	/* Nothing at all still says so. */
 	h = (struct host_pad){ .link = false };
-	CHECK(round_trip(&h) == 5);
+	CHECK(round_trip(&h) == 9);
 
 	test_play();
+	test_weather();
 	test_cover();
 
 	puts("host touchpad: all passed");
