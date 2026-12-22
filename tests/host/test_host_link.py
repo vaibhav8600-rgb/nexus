@@ -1194,6 +1194,18 @@ def companions():
            link, 'static void stale_work_fn(struct k_work *work)\n{'),
        'a companion that quits, or another host, takes its track with it; '
        'one that is only quiet gets it back with its next line')
+    ok("case 'O':\n\tcase 'I':\n\tcase 'J':" in parse,
+       'the place in the track, the volume and the cover are for the '
+       'touchpad alone')
+    ring = int(re.search(r'#define HOST_RING_SIZE (\d+)',
+                         read('src', 'host', 'host_priv.h')).group(1))
+    at_once = int(re.search(r'^\$COVER_LINES = (\d+)', ps, re.M).group(1))
+    ok(at_once * 71 * 2 <= ring,
+       'the cover comes %d lines at a time: twice that fits the ring'
+       % at_once)
+    ok('$lines.Add("O $pos $len $vol")' in ps
+       and '"J " + s +' in ps and '"I {0:X4}' in ps,
+       'and the companion sends all three')
 
     print('\nThe Windows companion over Bluetooth')
     ble_c = read('src', 'host', 'host_link_ble.c')
@@ -1230,8 +1242,8 @@ def companions():
        and '(Get-Date) -ge $nextBle' in loop and '$BLE_RESCAN = 10 ' in ps,
        'and looks again every 10 s when it is not there, not every round')
     lost = loop.split('Send-BleLines $ble $lines')[1].split('if ($open.Count')[0]
-    ok('Close-BleLink $ble' in lost and '$ble = $null' in lost
-       and '$nextBle =' in lost,
+    ok('Close-BleLink $ble' in lost and '$script:ble = $null' in lost
+       and '$script:nextBle =' in lost,
        'a failed write drops the link and waits for the next look')
     getc = ps.split('function Get-BleCharacteristic')[1].split('\n}\n')[0]
     ok("-eq 'AccessDenied') { $script:bleBusy = $true }" in getc
@@ -1445,7 +1457,9 @@ def without_host_link():
             rel = os.path.relpath(os.path.join(dirpath, name), ROOT)
             rel = rel.replace(os.sep, '/')
             host_only = ('src/host/host_link.c', 'src/host/host_link_usb.c',
-                         'src/host/host_link_ble.c', 'src/ui/host_screen.c')
+                         'src/host/host_link_ble.c', 'src/ui/host_screen.c',
+                         # built only with an option that depends on it
+                         'src/host/host_touchpad.c')
             if not name.endswith('.c') or rel in host_only:
                 continue
             stack = []           # per open #if: does it select the host link?

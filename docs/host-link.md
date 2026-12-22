@@ -268,12 +268,16 @@ nice!nano dongle with both transports and Remote Input built in).
 ## NEXUS Touchpad
 
 With a [NEXUS Touchpad](https://github.com/vaibhav8600-rgb/nexus-touchpad) as
-the third split peripheral, the dongle passes two things on to it
+the third split peripheral, the dongle passes three things on to it
 (`CONFIG_NEXUS_HOST_TOUCHPAD`, on by itself once
 `CONFIG_ZMK_SPLIT_BLE_CENTRAL_PERIPHERALS` is 3):
 
 - **The track**, title and artist, at the top of its shortcut pages. Grey
   while paused.
+- **Its music screen**: where the track is and how long, the volume, the time,
+  and the track's cover with two colours picked from it. Windows only too:
+  with the Python companion the screen shows title and artist in its own
+  colours.
 - **The page for the app in front.** Switch to VS Code and an open shortcut
   pad turns to Developer; switch to Spotify and it turns to Media. It turns
   once, when the app changes, so you can still swipe to another page. It
@@ -303,6 +307,12 @@ already carries to a peripheral: eight characters a message, a few messages
 when something changes and again every ten seconds, so a touchpad that was
 asleep catches up.
 
+The cover is made small on the PC, 64 x 64 pixels in 2 KB, and kept in the
+dongle's memory until the next one. The touchpad asks for it, and it goes 8
+bytes a message, about 3 seconds in all, and not while the pointer is moving.
+What is lost is asked for again. The picture goes to the dongle and nowhere
+else, and is never written to disk.
+
 ## The protocol
 
 Lines of text, `\n` terminated, at any rate you like. One letter, a space, a
@@ -319,6 +329,9 @@ firmware without breaking it.
 | `A Miles Davis` | Its artist, the same way. |
 | `P 1` | Playing (`1`) or paused (`0`). The level bars move only while it plays. Never sent means playing. |
 | `W 4` | The shortcut page that fits the app in front, for a [NEXUS Touchpad](#nexus-touchpad), 1 to 9. `0` means none. |
+| `O 84 232 55` | Where the track is and how long, in seconds, and the PC's volume, 0-100. A length of `0`, or a volume of `255`, is not known. For a NEXUS Touchpad, as `I` and `J` are. |
+| `I 12AB FD0C B326` | The track's cover: its number, any but `0000`, then two colours from it as RGB565, one for the controls and one for behind them. All zeros: no cover. |
+| `J 00...` | A piece of that cover, after its `I`: which one, `00` to `2A`, then 48 bytes as base64, then the sum of the characters so far, in two hex digits. The pieces make 2,048 bytes of BC1, zeros after. Leave 50 ms after every three. |
 | `X` | The companion is quitting. Load and track read unknown again immediately; the clock and date keep counting. |
 
 With `CONFIG_NEXUS_BUDDY` five more letters drive [Buddy's face](buddy.md).

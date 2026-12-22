@@ -316,7 +316,11 @@ static void parse_line(const char *line)
 		break;
 	}
 	case 'W':
-		/* The app in front's page, for the touchpad alone. */
+	case 'O':
+	case 'I':
+	case 'J':
+		/* The app in front's page; where the track is and the volume;
+		 * its cover: for the touchpad alone. */
 		break;
 	case 'X':
 		/* The companion is going away and says so, rather than leaving

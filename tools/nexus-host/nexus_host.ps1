@@ -71,6 +71,8 @@ $TEXT_MAX = 39          # NEXUS_HOST_TEXT - 1; the dongle truncates anyway
 # The dongle draws minutes, so a resend inside the same one costs no repaint.
 $CLOCK_EVERY = 10
 $NP_EVERY = 10          # seconds between resends of the track, changed or not
+$COVER_EVERY = 30       # and of its cover, 3 KB: the dongle keeps what it has
+$COVER_LINES = 3        # of the cover at a time, 50 ms apart: the dongle holds 512 bytes
 
 # The host link's Bluetooth service (docs/host-link.md): one characteristic,
 # written without response.
@@ -623,7 +625,25 @@ function ConvertTo-Panel([string]$text) {
 
 # Title, artist - each already folded - and whether it is playing (1) or
 # paused (0). Two empty strings and 0 for nothing.
+# Where it is, in seconds, and how long (0: not said) go in $script:npAt, and
+# its picture, unread, in $script:npThumb.
+$script:npAt = @(0, 0)
+$script:npThumb = $null
+
+function Get-Position($line, $playing, $now = [DateTimeOffset]::Now) {
+    <#  The seconds gone and the length, from a session's timeline. Players
+        report the position now and then, so the time since is added. #>
+    $len = ($line.EndTime - $line.StartTime).TotalSeconds
+    if ($len -lt 1 -or $len -gt 65535) { return @(0, 0) }   # a live stream, or not said
+    $at = ($line.Position - $line.StartTime).TotalSeconds
+    $since = ($now - $line.LastUpdatedTime).TotalSeconds
+    if ($playing -and $since -gt 0 -and $since -lt 65535) { $at += $since }
+    @([int][math]::Floor([math]::Max(0, [math]::Min($at, $len))), [int]$len)
+}
+
 function Get-NowPlaying {
+    $script:npAt = @(0, 0)
+    $script:npThumb = $null
     if (-not $script:npReady) { return @('', '', 0) }
     try {
         $mgrType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]
@@ -648,12 +668,279 @@ function Get-NowPlaying {
         # and splitting a joined string back apart breaks on every title
         # that has a dash in it.
         $playing = if ($session.GetPlaybackInfo().PlaybackStatus -eq 'Playing') { 1 } else { 0 }
+        $script:npThumb = $p.Thumbnail
+        try { $script:npAt = Get-Position $session.GetTimelineProperties() $playing } catch {}
         return @((ConvertTo-Panel "$($p.Title)"), (ConvertTo-Panel "$($p.Artist)"), $playing)
     } catch {
         # A session can vanish between listing it and asking about it.
         Write-Verbose "now playing: $($_.Exception.Message)"
         return @('', '', 0)
     }
+}
+
+# ---- the touchpad's music screen ---------------------------------------------
+#
+# The volume, and the song's cover made small enough for the radio: 64 x 64
+# pixels in 2 KB (BC1, as graphics cards read), with two colours picked from
+# it for the rest of the screen. Only to the dongle; no picture is kept.
+
+$MUSIC_CS = @'
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace Nexus {
+[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class DeviceEnumerator { }
+[ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IDeviceEnumerator {
+    [PreserveSig] int EnumAudioEndpoints(int flow, int mask, out IntPtr devices);
+    [PreserveSig] int GetDefaultAudioEndpoint(int flow, int role, out IDevice device);
+}
+[ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IDevice {
+    [PreserveSig] int Activate(ref Guid id, int context, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object made);
+}
+[ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IEndpointVolume {
+    [PreserveSig] int Register(IntPtr p);
+    [PreserveSig] int Unregister(IntPtr p);
+    [PreserveSig] int GetChannelCount(out uint n);
+    [PreserveSig] int SetLevel(float db, IntPtr context);
+    [PreserveSig] int SetScalar(float v, IntPtr context);
+    [PreserveSig] int GetLevel(out float db);
+    [PreserveSig] int GetScalar(out float v);
+}
+
+public static class Music {
+    const int N = 64; // the cover's side; the touchpad draws it larger
+
+    // Windows' volume, 0-100, or 255 when there is nothing to play on.
+    public static int Volume() {
+        object all = null, vol = null;
+        IDevice dev = null;
+        try {
+            all = new DeviceEnumerator();
+            if (((IDeviceEnumerator)all).GetDefaultAudioEndpoint(0, 1, out dev) != 0) return 255;
+            Guid id = typeof(IEndpointVolume).GUID;
+            if (dev.Activate(ref id, 23, IntPtr.Zero, out vol) != 0) return 255;
+            float v;
+            return ((IEndpointVolume)vol).GetScalar(out v) == 0 ? (int)Math.Round(v * 100) : 255;
+        } catch { return 255; }
+        finally {
+            foreach (object o in new object[] { vol, dev, all }) if (o != null) Marshal.ReleaseComObject(o);
+        }
+    }
+
+    // A picture file as the dongle's lines: I, its number and colours, then
+    // J, 48 bytes each of BC1 (4 x 4 blocks of 8 bytes), 64 x 64 pixels.
+    public static string[] Cover(byte[] file) {
+        double[][] px = new double[N * N][];
+        using (var pic = Image.FromStream(new MemoryStream(file)))
+        using (var small = new Bitmap(N, N, PixelFormat.Format24bppRgb)) {
+            using (var g = Graphics.FromImage(small))
+            using (var edge = new ImageAttributes()) {
+                int side = Math.Min(pic.Width, pic.Height); // the middle square
+                edge.SetWrapMode(WrapMode.TileFlipXY);      // no dark rim
+                g.Clear(Color.Black);
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.DrawImage(pic, new Rectangle(0, 0, N, N), (pic.Width - side) / 2, (pic.Height - side) / 2,
+                            side, side, GraphicsUnit.Pixel, edge);
+            }
+            for (int i = 0; i < N * N; i++) {
+                Color c = small.GetPixel(i % N, i / N);
+                px[i] = new double[] { c.R, c.G, c.B };
+            }
+        }
+        byte[] bits = new byte[N * N / 2];
+        for (int b = 0; b < bits.Length / 8; b++) {
+            double[][] t = new double[16][];
+            for (int i = 0; i < 16; i++) t[i] = px[(b / 16 * 4 + i / 4) * N + b % 16 * 4 + i % 4];
+            Block(t, bits, b * 8);
+        }
+        uint h = 2166136261; // FNV-1a: the picture's number, never 0
+        foreach (byte v in bits) h = (h ^ v) * 16777619;
+        ushort accent, hue;
+        Colours(px, out accent, out hue);
+        var lines = new List<string>();
+        lines.Add(string.Format("I {0:X4} {1:X4} {2:X4}", Math.Max(1, (h ^ (h >> 16)) & 0xFFFF), accent, hue));
+        for (int at = 0; at < bits.Length; at += 48) {
+            byte[] part = new byte[48];
+            Array.Copy(bits, at, part, 0, Math.Min(48, bits.Length - at));
+            string s = (at / 48).ToString("X2") + Convert.ToBase64String(part);
+            int sum = 0;
+            foreach (char c in s) sum += c;
+            lines.Add("J " + s + (sum & 0xFF).ToString("X2"));
+        }
+        return lines.ToArray();
+    }
+
+    static ushort Pack(double[] c) {
+        Func<double, int, int> q = (v, m) => (int)Math.Round(Math.Max(0, Math.Min(255, v)) * m / 255);
+        return (ushort)(q(c[0], 31) << 11 | q(c[1], 63) << 5 | q(c[2], 31));
+    }
+
+    static double[] Unpack(int c) {
+        return new double[] { (c >> 11) * 255.0 / 31, (c >> 5 & 63) * 255.0 / 63, (c & 31) * 255.0 / 31 };
+    }
+
+    // One block: two colours at the ends of the line its pixels lie along,
+    // then those two fitted again to the pixels that chose them.
+    static void Block(double[][] t, byte[] to, int at) {
+        double[] mean = new double[3], axis = { 1, 1, 1 };
+        foreach (double[] p in t) for (int k = 0; k < 3; k++) mean[k] += p[k] / 16;
+        for (int n = 0; n < 8; n++) {
+            double[] next = new double[3];
+            foreach (double[] p in t) {
+                double d = 0;
+                for (int k = 0; k < 3; k++) d += (p[k] - mean[k]) * axis[k];
+                for (int k = 0; k < 3; k++) next[k] += (p[k] - mean[k]) * d;
+            }
+            double len = Math.Sqrt(next[0] * next[0] + next[1] * next[1] + next[2] * next[2]);
+            if (len < 1e-6) break;
+            for (int k = 0; k < 3; k++) axis[k] = next[k] / len;
+        }
+        double lo = 0, hi = 0;
+        foreach (double[] p in t) {
+            double d = 0;
+            for (int k = 0; k < 3; k++) d += (p[k] - mean[k]) * axis[k];
+            lo = Math.Min(lo, d); hi = Math.Max(hi, d);
+        }
+        double[] a = new double[3], b = new double[3];
+        for (int k = 0; k < 3; k++) { a[k] = mean[k] + axis[k] * hi; b[k] = mean[k] + axis[k] * lo; }
+        double best = double.MaxValue;
+        for (int n = 0; n < 3; n++) {
+            int c0 = Pack(a), c1 = Pack(b);
+            if (c0 < c1) { int s = c0; c0 = c1; c1 = s; }
+            double[] e0 = Unpack(c0), e1 = Unpack(c1);
+            double[] w = { 1, 0, 2 / 3.0, 1 / 3.0 };
+            uint pick = 0;
+            double err = 0, aa = 0, ab = 0, bb = 0;
+            double[] ax = new double[3], bx = new double[3];
+            for (int i = 0; i < 16; i++) {
+                int near = 0;
+                double least = double.MaxValue;
+                for (int j = 0; j < (c0 == c1 ? 1 : 4); j++) {
+                    double d = 0;
+                    for (int k = 0; k < 3; k++) { double v = e0[k] * w[j] + e1[k] * (1 - w[j]) - t[i][k]; d += v * v; }
+                    if (d < least) { least = d; near = j; }
+                }
+                pick |= (uint)near << (2 * i);
+                err += least;
+                double u = w[near];
+                aa += u * u; ab += u * (1 - u); bb += (1 - u) * (1 - u);
+                for (int k = 0; k < 3; k++) { ax[k] += u * t[i][k]; bx[k] += (1 - u) * t[i][k]; }
+            }
+            if (err < best) {
+                best = err;
+                to[at] = (byte)c0; to[at + 1] = (byte)(c0 >> 8); to[at + 2] = (byte)c1; to[at + 3] = (byte)(c1 >> 8);
+                for (int i = 0; i < 4; i++) to[at + 4 + i] = (byte)(pick >> (8 * i));
+            }
+            double det = aa * bb - ab * ab;
+            if (Math.Abs(det) < 1e-6) break;
+            for (int k = 0; k < 3; k++) { a[k] = (ax[k] * bb - bx[k] * ab) / det; b[k] = (bx[k] * aa - ax[k] * ab) / det; }
+        }
+    }
+
+    static double[] Hsv(double h, double s, double v) {
+        double[] c = new double[3];
+        for (int k = 0; k < 3; k++) {
+            double x = (h * 6 + new double[] { 0, 4, 2 }[k]) % 6; // from each channel's own peak
+            c[k] = 255 * v * (1 - s * Math.Max(0, Math.Min(1, Math.Min(x, 6 - x) - 1)));
+        }
+        return c;
+    }
+
+    // The screen's colours from the picture's: its strongest hue, bright for
+    // the controls and dark for behind them. A grey picture gets a cool grey.
+    static void Colours(double[][] px, out ushort accent, out ushort hue) {
+        double[] weight = new double[24], x = new double[24], y = new double[24];
+        double total = 0;
+        foreach (double[] p in px) {
+            double max = Math.Max(p[0], Math.Max(p[1], p[2])), d = max - Math.Min(p[0], Math.Min(p[1], p[2]));
+            if (d < 1) continue;
+            double h = max == p[0] ? (p[1] - p[2]) / d + 6 : max == p[1] ? (p[2] - p[0]) / d + 2 : (p[0] - p[1]) / d + 4;
+            h = h % 6 / 6;
+            double w = d * d / 65025; // vivid pixels count for more
+            int b = (int)(h * 24) % 24;
+            weight[b] += w; total += w;
+            x[b] += w * Math.Cos(h * 2 * Math.PI); y[b] += w * Math.Sin(h * 2 * Math.PI);
+        }
+        int top = 0;
+        Func<int, double> near = b => weight[b] + (weight[(b + 1) % 24] + weight[(b + 23) % 24]) / 2;
+        for (int b = 1; b < 24; b++) if (near(b) > near(top)) top = b;
+        double at = Math.Atan2(y[top], x[top]) / (2 * Math.PI);
+        if (at < 0) at += 1;
+        double s = Math.Min(1, Math.Sqrt(total / px.Length) * 3); // how colourful it is at all
+        if (total / px.Length < 0.002) { at = 0.62; s = 0.25; }
+        accent = Pack(Hsv(at, 0.25 + 0.35 * s, 1));
+        hue = Pack(Hsv(at, 0.3 + 0.42 * s, 0.72));
+    }
+}
+}
+'@
+$script:musicReady = $false
+$script:coverKey = ''        # the picture last made into lines
+$script:coverLines = @('I 0000 0000 0000')   # those lines: none, to begin with
+$script:coverMissing = 0     # rounds a song has had no picture
+
+function Initialize-Music {
+    try {
+        Add-Type -TypeDefinition $MUSIC_CS -ReferencedAssemblies System.Drawing -ErrorAction Stop
+        [Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType = WindowsRuntime] | Out-Null
+        # By reflection: PowerShell cannot tell which overload a WinRT stream is for.
+        $in = [Windows.Storage.Streams.IInputStream, Windows.Storage.Streams, ContentType = WindowsRuntime]
+        $script:asStream = [System.IO.WindowsRuntimeStreamExtensions].GetMethod('AsStreamForRead', [type[]]@($in))
+        $script:musicReady = $true
+    } catch {
+        Write-Verbose "music screen: $(Get-Reason $_)"
+    }
+}
+
+function Read-Thumbnail($thumb) {
+    $stream = Wait-WinRt ($thumb.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
+    $from = $script:asStream.Invoke($null, @($stream))
+    $to = New-Object IO.MemoryStream
+    try {
+        if ($from.Length -gt 16MB) { throw 'too large' }
+        $from.CopyTo($to)
+    } finally { $from.Dispose() }
+    , $to.ToArray()
+}
+
+# True when the song's cover is another one than before; its lines are then in
+# $script:coverLines.
+function Update-Cover([string]$title, $thumb) {
+    if (-not $script:musicReady) { return $false }
+    $key = ''
+    $bytes = $null
+    if ($title -and $thumb) {
+        try {
+            $bytes = Read-Thumbnail $thumb
+            $key = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes))
+        } catch {
+            Write-Verbose "cover: $(Get-Reason $_)"
+        }
+    }
+    if ($key) { $script:coverMissing = 0 }
+    # A player names a new song before it has the picture: wait a moment
+    # before saying that there is none.
+    elseif ($title -and ++$script:coverMissing -lt 3) { return $false }
+    if ($key -eq $script:coverKey) { return $false }
+    $lines = @('I 0000 0000 0000')
+    try {
+        if ($key) { $lines = [Nexus.Music]::Cover($bytes) }
+    } catch {
+        Write-Verbose "cover: $(Get-Reason $_)"   # not a picture Windows can read
+    }
+    $script:coverKey = $key
+    $script:coverLines = $lines
+    $true
 }
 
 # ---- the touchpad's page for the app in front --------------------------------
@@ -6014,7 +6301,14 @@ $lastClock = [datetime]::MinValue
 $lastNp = $null
 $lastNpAt = [datetime]::MinValue
 $lastPage = $null
+$lastPos = 0
+$lastPosAt = [datetime]::MinValue
+$lastVol = -1
+$coverLook = [datetime]::MinValue     # until then a cover may still be coming
+$coverAgain = [datetime]::MinValue
+$coverQueue = New-Object System.Collections.Queue
 Initialize-AppPage
+Initialize-Music
 
 # Buddy's state, kept whether or not it is on: a key pasted into gemini.json
 # while this runs turns it on at the next look, with no restart.
@@ -6041,6 +6335,48 @@ function Update-BuddyKey {
         $script:bud.leaseAt = [datetime]::MinValue
     }
     Write-Output "buddy: Gemini ($script:GeminiModel)"
+}
+
+# To the dongle, every way it is reachable.
+function Send-Lines($lines) {
+    foreach ($name in @($open.Keys)) {
+        # The voice relay's thread writes to this port too; the same lock
+        # keeps its lines and these from interleaving mid-line.
+        $sp = $open[$name]
+        [Threading.Monitor]::Enter($sp)
+        try {
+            foreach ($line in $lines) {
+                try {
+                    $sp.WriteLine($line)
+                    Write-Verbose "$name > $line"
+                } catch {
+                    Write-Warning "$name lost: $(Get-Reason $_)"
+                    try { $sp.Close() } catch {}
+                    $open.Remove($name)
+                    break
+                }
+            }
+        } finally {
+            [Threading.Monitor]::Exit($sp)
+        }
+    }
+    if ($script:relay) { $script:relay.Ports = [IO.Ports.SerialPort[]]@($open.Values) }
+
+    # To Bluetooth as well when both are there. The dongle listens to the
+    # one that matches where its keys are going, and drops the other.
+    if ($ble) {
+        try {
+            Send-BleLines $ble $lines
+            Write-Verbose "bluetooth > $($lines -join ' | ')"
+        } catch {
+            Write-Warning "bluetooth $($ble.Name) lost: $(Get-Reason $_)"
+            Close-BleLink $ble
+            $script:ble = $null
+            # Look again at the next rescan, not at once: a PC going to
+            # sleep fails every write until it is awake.
+            $script:nextBle = (Get-Date).AddSeconds($BLE_RESCAN)
+        }
+    }
 }
 
 Update-BuddyKey
@@ -6144,6 +6480,7 @@ try {
         # A fresh link knows nothing about us: resend everything.
         $lastClock = [datetime]::MinValue
         $lastNp = $null
+        $coverAgain = [datetime]::MinValue
         if ($Buddy) { $script:bud.leaseAt = [datetime]::MinValue }
     }
 
@@ -6193,7 +6530,23 @@ try {
     # the dongle forgets the track, and nothing can tell this script to say
     # it again. The dongle ignores a value it already has, so the resend
     # costs it no repaint.
-    if ($np -ne $lastNp -or ((Get-Date) - $lastNpAt).TotalSeconds -ge $NP_EVERY) {
+    if ($np -ne $lastNp) { $coverLook = (Get-Date).AddSeconds(6) }
+    $npDue = $np -ne $lastNp -or ((Get-Date) - $lastNpAt).TotalSeconds -ge $NP_EVERY
+    # Where the song is, when it is not where it should be by now - another
+    # song, or someone skipped - and the volume. The touchpad counts on.
+    if ($script:musicReady) {
+        $pos, $len = $script:npAt
+        $vol = [Nexus.Music]::Volume()
+        $due = $lastPos
+        if ($playing) { $due += ((Get-Date) - $lastPosAt).TotalSeconds }
+        if ($npDue -or $vol -ne $lastVol -or [math]::Abs($pos - $due) -gt 2) {
+            $lines.Add("O $pos $len $vol")
+            $lastPos = $pos
+            $lastPosAt = Get-Date
+            $lastVol = $vol
+        }
+    }
+    if ($npDue) {
         $lines.Add("N $title")
         $lines.Add("A $artist")
         # Playing or paused: the dongle moves its level bars only while
@@ -6202,6 +6555,17 @@ try {
         $lastNp = $np
         $lastNpAt = Get-Date
         $lastPage = $null   # and the page with it
+    }
+    # The cover: read for a few rounds after a change, as players are slow to
+    # swap it, then now and then. Queued, and sent between the rounds below;
+    # again soon after, for a line that was lost.
+    if (($npDue -or (Get-Date) -lt $coverLook) -and (Update-Cover $title $script:npThumb)) {
+        $coverAgain = [datetime]::MinValue
+    }
+    if ($script:musicReady -and (Get-Date) -ge $coverAgain) {
+        $coverQueue.Clear()
+        foreach ($l in $script:coverLines) { $coverQueue.Enqueue($l) }
+        $coverAgain = (Get-Date).AddSeconds($(if ($coverAgain -eq [datetime]::MinValue) { 5 } else { $COVER_EVERY }))
     }
     $page = Get-AppPage
     if ($page -gt 0 -and $page -ne $lastPage) {
@@ -6236,44 +6600,7 @@ try {
         Send-BuddyMirror $lines
     }
 
-    foreach ($name in @($open.Keys)) {
-        # The voice relay's thread writes to this port too; the same lock
-        # keeps its lines and these from interleaving mid-line.
-        $sp = $open[$name]
-        [Threading.Monitor]::Enter($sp)
-        try {
-            foreach ($line in $lines) {
-                try {
-                    $sp.WriteLine($line)
-                    Write-Verbose "$name > $line"
-                } catch {
-                    Write-Warning "$name lost: $(Get-Reason $_)"
-                    try { $sp.Close() } catch {}
-                    $open.Remove($name)
-                    break
-                }
-            }
-        } finally {
-            [Threading.Monitor]::Exit($sp)
-        }
-    }
-    if ($script:relay) { $script:relay.Ports = [IO.Ports.SerialPort[]]@($open.Values) }
-
-    # To Bluetooth as well when both are there. The dongle listens to the
-    # one that matches where its keys are going, and drops the other.
-    if ($ble) {
-        try {
-            Send-BleLines $ble $lines
-            Write-Verbose "bluetooth > $($lines -join ' | ')"
-        } catch {
-            Write-Warning "bluetooth $($ble.Name) lost: $(Get-Reason $_)"
-            Close-BleLink $ble
-            $ble = $null
-            # Look again at the next rescan, not at once: a PC going to
-            # sleep fails every write until it is awake.
-            $nextBle = (Get-Date).AddSeconds($BLE_RESCAN)
-        }
-    }
+    Send-Lines $lines
 
     if ($open.Count -eq 0 -and -not $ble) {
         # The dongle went away. Say so once, then wait for it to come back.
@@ -6296,7 +6623,12 @@ try {
         if ($left -le 0) { break }
         $step = if ($ble -and $script:relay -and
                     ([DateTime]::UtcNow - $script:relay.HeardAt).TotalSeconds -lt 5) { 40 } else { 200 }
+        $cover = $coverQueue.Count -and -not $voiceBle -and ($open.Count -or $ble)
+        if ($cover) { $step = 50 }
         Start-Sleep -Milliseconds ([int][math]::Min($left, $step))
+        if ($cover) {
+            Send-Lines @(for ($i = 0; $i -lt $COVER_LINES -and $coverQueue.Count; $i++) { $coverQueue.Dequeue() })
+        }
     }
   }
 } finally {
