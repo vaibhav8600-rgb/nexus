@@ -351,6 +351,20 @@ if ($Install) {
     return
 }
 
+function Test-NexusUsb {
+    <#  Whether a dongle is on USB, from Windows' own list of what its serial
+        driver runs now: no wait. Get-NexusPorts takes seconds on a busy PC,
+        and while it does nothing is sent: with the dongle reached over
+        Bluetooth, looking for a cable that way every few seconds made it
+        think that this PC had gone. If there is no such list, true: ask. #>
+    $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Services\usbser\Enum')
+    if (-not $k) { return $true }
+    try {
+        foreach ($v in $k.GetValueNames()) { if ("$($k.GetValue($v))" -match 'VID_1D50&PID_615E') { return $true } }
+        $false
+    } finally { $k.Close() }
+}
+
 function Get-NexusPorts {
     <#  ZMK's USB id is 1D50:615E. With Studio built in, the dongle has two
         serial interfaces: ZMK Studio's RPC and the host link. #>
@@ -664,6 +678,7 @@ function Get-HealthLine {
 $script:npAt = @(0, 0)
 $script:npAlbum = ''
 $script:npThumb = $null
+$script:npMgr = $null
 
 function Get-Position($line, $playing, $now = [DateTimeOffset]::Now) {
     <#  The seconds gone and the length, from a session's timeline. Players
@@ -681,21 +696,33 @@ function Get-NowPlaying {
     $script:npAlbum = ''
     $script:npThumb = $null
     if (-not $script:npReady) { return @('', '', 0) }
+    $used = @()
     try {
-        $mgrType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]
-        $mgr = Wait-WinRt ($mgrType::RequestAsync()) $mgrType
+        # Asked for once, and the sessions given back below: Windows tells
+        # each one still held of every change in the player, and a second's
+        # worth more of them all day long had this and Windows' own media
+        # service at several cores.
+        if (-not $script:npMgr) {
+            $mgrType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]
+            $script:npMgr = Wait-WinRt ($mgrType::RequestAsync()) $mgrType
+        }
+        $mgr = $script:npMgr
 
         # Prefer whatever is actually playing. With a paused YouTube tab and
         # music running, the "current" session is not always the one making
         # the noise, and the noise is what you want named.
         $session = $null
-        foreach ($s in $mgr.GetSessions()) {
+        $used = @($mgr.GetSessions())
+        foreach ($s in $used) {
             if ($s.GetPlaybackInfo().PlaybackStatus -eq 'Playing') {
                 $session = $s; break
             }
         }
-        if (-not $session) { $session = $mgr.GetCurrentSession() }
-        if (-not $session) { return @('', '', 0) }
+        if (-not $session) {
+            $session = $mgr.GetCurrentSession()
+            if (-not $session) { return @('', '', 0) }
+            $used += $session
+        }
 
         $propType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties]
         $p = Wait-WinRt ($session.TryGetMediaPropertiesAsync()) $propType
@@ -711,7 +738,12 @@ function Get-NowPlaying {
     } catch {
         # A session can vanish between listing it and asking about it.
         Write-Verbose "now playing: $($_.Exception.Message)"
+        $script:npMgr = $null   # another next time, in case it was that
         return @('', '', 0)
+    } finally {
+        foreach ($s in $used) {
+            try { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($s) } catch {}
+        }
     }
 }
 
@@ -6485,7 +6517,7 @@ try {
         # $BLE_RESCAN seconds, the same as the other way round.
         $nextUsb = (Get-Date).AddSeconds($(if ($ble) { $BLE_RESCAN } else { 3 }))
         # The host link port only - never Studio's. See Get-HostLinkPort.
-        $targets = if ($Port) { @($Port) } else { @(Get-HostLinkPort) }
+        $targets = if ($Port) { @($Port) } elseif (-not $ble -or (Test-NexusUsb)) { @(Get-HostLinkPort) }
         foreach ($name in $targets) {
             try {
                 $sp = New-Object System.IO.Ports.SerialPort($name, 115200)

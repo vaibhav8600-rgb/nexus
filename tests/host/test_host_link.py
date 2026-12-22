@@ -1112,9 +1112,16 @@ def companions():
        and "if ($studio -eq $false) { return $c.Port }" in ps_pick
        and 'Select-Object -Last 1' not in ps_pick,
        'and takes the port that stays silent, not a guess from the order')
-    ok('else { @(Get-HostLinkPort) }' in ps1
+    ok('(-not $ble -or (Test-NexusUsb)) { @(Get-HostLinkPort) }' in ps1
        and '(Get-NexusPorts).Port }' not in ps1,
-       'and only that port is opened, unless -Port says otherwise')
+       'and only that port is opened, unless -Port says otherwise - and '
+       'while Bluetooth carries the lines, not looked for the slow way')
+    ps_np = ps1.split('function Get-NowPlaying')[1].split('\n}\n')[0]
+    ok(ps_np.index('if (-not $script:npMgr)') < ps_np.index('RequestAsync')
+       and ps1.count('::RequestAsync()') == 1
+       and 'FinalReleaseComObject($s)' in ps_np.split('} finally {')[1],
+       "Windows' media manager is asked for once, and its sessions given "
+       'back every round')
 
     class Quiet:
         def read(self):
