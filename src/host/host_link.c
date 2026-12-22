@@ -165,6 +165,7 @@ static void forget(void)
 	g_host.paused = false;
 	g_host.link = false;
 	nexus_host_screen_dirty(NEXUS_HOST_F_LINK);
+	host_touchpad_forget();
 }
 
 /*
@@ -197,6 +198,8 @@ static void parse_line(const char *line)
 		return;
 	}
 #endif
+
+	host_touchpad_line(key, val);
 
 	/*
 	 * Every branch repaints only if the value actually moved, and only the
@@ -314,6 +317,9 @@ static void parse_line(const char *line)
 		g_host.day = n > past ? n - past : 0U;
 		break;
 	}
+	case 'W':
+		/* The app in front's page, for the touchpad alone. */
+		break;
 	case 'X':
 		/* The companion is going away and says so, rather than leaving
 		 * numbers on screen that stopped being true when it quit. */
@@ -563,6 +569,7 @@ static void stale_work_fn(struct k_work *work)
 	}
 	g_host.link = false;
 	nexus_host_screen_dirty(NEXUS_HOST_F_LINK);
+	host_touchpad_forget();
 }
 
 int nexus_host_link_init(void)

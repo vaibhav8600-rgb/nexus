@@ -143,6 +143,8 @@ $DICTATE_KEYS = 'Ctrl+Alt+Shift+D'
 $EXPLAIN_VK = 0x45
 $EXPLAIN_KEYS = 'Ctrl+Alt+Shift+E'
 
+# Which touchpad page goes with which app (Get-AppPage).
+$PAGES_FILE = Join-Path $HOME_DIR 'pages.json'
 # What Buddy has been asked to remember, from one day to the next: on this PC
 # only, and read into each conversation's prompt (BuddyVoice's Memory).
 $MEMORY_FILE = Join-Path $HOME_DIR 'memory.json'
@@ -611,12 +613,10 @@ function Close-BleLink($link) {
 }
 
 function ConvertTo-Panel([string]$text) {
-    # Fold to what the panel's font covers: ASCII 32..90, upper case only.
-    # The firmware does this too and does not trust us to - but doing it
-    # here keeps the wire carrying only what can be drawn, and means a title
-    # reads correctly on firmware built before that fold existed.
-    $s = -join ($text.Trim().ToUpper().ToCharArray() |
-        Where-Object { [int]$_ -ge 32 -and [int]$_ -le 90 })
+    # Printable ASCII. The dongle's own font has capitals only, and it folds
+    # to them itself; a NEXUS Touchpad shows both cases.
+    $s = -join ($text.Trim().ToCharArray() |
+        Where-Object { [int]$_ -ge 32 -and [int]$_ -le 126 })
     if ($s.Length -gt $TEXT_MAX) { $s = $s.Substring(0, $TEXT_MAX) }
     $s
 }
@@ -653,6 +653,82 @@ function Get-NowPlaying {
         # A session can vanish between listing it and asking about it.
         Write-Verbose "now playing: $($_.Exception.Message)"
         return @('', '', 0)
+    }
+}
+
+# ---- the touchpad's page for the app in front --------------------------------
+#
+# A NEXUS Touchpad's shortcut pad turns to the page for the app in use. Only
+# the page's number is sent, to the dongle; the app's name stays in this
+# function - not in a log, and never told to Buddy or Gemini.
+
+$PAGES_DEFAULT = @'
+{
+  "help": "Which NEXUS Touchpad shortcut page goes with which app: 1 is the first page, 0 means stay. Names are Task Manager's (Details), without .exe. 'other' is every app not listed. follow: false turns this off. Saved changes count at once.",
+  "follow": true,
+  "other": 1,
+  "apps": {
+    "Code": 4, "Code - Insiders": 4, "Cursor": 4, "devenv": 4, "idea64": 4, "pycharm64": 4,
+    "studio64": 4, "sublime_text": 4, "WindowsTerminal": 4, "powershell": 4, "pwsh": 4,
+    "Spotify": 2, "AppleMusic": 2, "iTunes": 2, "vlc": 2, "Microsoft.Media.Player": 2
+  }
+}
+'@
+$script:pages = $null
+$script:pagesAt = $null
+$script:fgReady = $false
+
+function Initialize-AppPage {
+    try {
+        Add-Type -Namespace Nexus -Name Foreground -ErrorAction Stop -MemberDefinition @'
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+'@
+        # Beside the installed copy, to be edited; never over one that is there.
+        if ((Test-Path $HOME_DIR) -and -not (Test-Path $PAGES_FILE)) {
+            Set-Content $PAGES_FILE $PAGES_DEFAULT -Encoding UTF8
+        }
+        $script:fgReady = $true
+    } catch {
+        Write-Verbose "app pages: $($_.Exception.Message)"
+    }
+}
+
+# The page a program's name asks for, 0-9: 0 to stay on the one shown.
+function Get-PageFor($pages, [string]$name) {
+    if (-not $pages -or $pages.follow -eq $false) { return 0 }
+    $n = $pages.other
+    if ($pages.apps -and $name) {
+        $own = $pages.apps.PSObject.Properties[$name]
+        if ($own) { $n = $own.Value }
+    }
+    $page = 0
+    if ([int]::TryParse("$n", [ref]$page) -and $page -ge 0 -and $page -le 9) { $page } else { 0 }
+}
+
+# The page for the app in front now, or $null when that cannot be told (the
+# lock screen, a window just closing): then nothing is sent.
+function Get-AppPage {
+    if (-not $script:fgReady) { return $null }
+    try {
+        $at = if (Test-Path $PAGES_FILE) { (Get-Item $PAGES_FILE).LastWriteTimeUtc } else { 0 }
+        if (-not $script:pages -or $at -ne $script:pagesAt) {
+            $script:pagesAt = $at
+            $script:pages = $PAGES_DEFAULT | ConvertFrom-Json
+            try {
+                if ($at -ne 0) {
+                    $script:pages = Get-Content $PAGES_FILE -Raw -ErrorAction Stop | ConvertFrom-Json
+                }
+            } catch {
+                Write-Warning "$PAGES_FILE cannot be read, using the usual pages: $(Get-Reason $_)"
+            }
+        }
+        $id = [uint32]0
+        [void][Nexus.Foreground]::GetWindowThreadProcessId([Nexus.Foreground]::GetForegroundWindow(), [ref]$id)
+        if ($id -eq 0) { return $null }
+        Get-PageFor $script:pages (Get-Process -Id $id -ErrorAction Stop).ProcessName
+    } catch {
+        $null
     }
 }
 
@@ -5920,6 +5996,8 @@ $nextBle = [datetime]::MinValue
 $lastClock = [datetime]::MinValue
 $lastNp = $null
 $lastNpAt = [datetime]::MinValue
+$lastPage = $null
+Initialize-AppPage
 
 # Buddy's state, kept whether or not it is on: a key pasted into gemini.json
 # while this runs turns it on at the next look, with no restart.
@@ -6106,6 +6184,12 @@ try {
         $lines.Add("P $playing")
         $lastNp = $np
         $lastNpAt = Get-Date
+        $lastPage = $null   # and the page with it
+    }
+    $page = Get-AppPage
+    if ($null -ne $page -and $page -ne $lastPage) {
+        $lines.Add("W $page")
+        $lastPage = $page
     }
 
     # Never nothing. The dongle drops the link after a few silent seconds,
@@ -6129,7 +6213,7 @@ try {
 
     # Buddy's lines go in the same write as the rest, so they share a packet.
     if ($Buddy) {
-        foreach ($l in (Get-BuddyLines $cpu $used @($title, $artist, $playing))) {
+        foreach ($l in (Get-BuddyLines $cpu $used @($title.ToUpper(), $artist.ToUpper(), $playing))) {
             $lines.Add($l)
         }
         Send-BuddyMirror $lines

@@ -1065,7 +1065,8 @@ def companions():
     noon = datetime.datetime(2026, 9, 13, 13, 32, 5).timestamp()
     ok(nh.clock_lines(noon) == ['T 48725', 'D 20709'],
        'T then D, from the same instant: %s' % nh.clock_lines(noon))
-    ok(nh.fold(u'Sigur Rós') == 'SIGUR RS', 'and it folds like the dongle')
+    ok(nh.fold(u'Sigur Rós') == 'Sigur Rs',
+       'and it sends printable ASCII only, the case kept for a touchpad')
 
     print('\nOnly the host link port - never ZMK Studio\'s')
     # Opening every NEXUS port held Studio's too - Windows gives a port to one
@@ -1126,7 +1127,7 @@ def companions():
        'does not go stale while it runs')
     nh.now_playing = lambda: ('So What', 'Miles Davis', True)
     got = nh.batch(state, Quiet())
-    ok(got == ['N SO WHAT', 'A MILES DAVIS', 'P 1'],
+    ok(got == ['N So What', 'A Miles Davis', 'P 1'],
        'title, artist and playing go as N, A and P: %s' % got)
     nh.now_playing = lambda: ('So What', 'Miles Davis', False)
     got = nh.batch(state, Quiet())
@@ -1135,7 +1136,7 @@ def companions():
        'a track that has not changed is not resent every second')
     state['np_at'] -= nh.NP_EVERY
     got = nh.batch(state, Quiet())
-    ok(got[-3:] == ['N SO WHAT', 'A MILES DAVIS', 'P 0'],
+    ok(got[-3:] == ['N So What', 'A Miles Davis', 'P 0'],
        'but it is resent every %d s: the dongle forgets it when the '
        'keyboard switches host, and a one-way link cannot ask again'
        % nh.NP_EVERY)
@@ -1170,6 +1171,26 @@ def companions():
        in ps and '$NP_EVERY = 10 ' in ps,
        'and resent every 10 s whether it changed or not, as the Python one '
        'does')
+
+    print('\nThe track and the app\'s page, for a NEXUS Touchpad')
+    page = ps.split('function Get-AppPage {')[1].split('\n}\n')[0]
+    ok('$lines.Add("W $page")' in ps and '$lastPage = $null   # and the page' in ps,
+       'the page goes as W, when it changes and with every resend of the '
+       'track')
+    ok('Write-' not in page.replace('Write-Warning "$PAGES_FILE', '')
+       and ps.count('Get-AppPage') == 3,
+       'the app\'s name is used in one function and logged nowhere: only a '
+       'number comes out')
+    ok('$page' not in ps.split('Get-BuddyLines $cpu $used')[1].split(')')[0],
+       'and Buddy is not told')
+    link = read('src', 'host', 'host_link.c')
+    parse = body(link, 'static void parse_line(const char *line)\n{')
+    ok(parse.index("key != 'T' && key != 'D'")
+       < parse.index('host_touchpad_line(key, val);')
+       < parse.index('switch (key)'),
+       'the dongle passes lines on only after a phone\'s were turned away')
+    ok(link.count('host_touchpad_forget();') == 2,
+       'and says so when the companion quits, goes quiet or the host changes')
 
     print('\nThe Windows companion over Bluetooth')
     ble_c = read('src', 'host', 'host_link_ble.c')

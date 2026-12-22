@@ -57,6 +57,25 @@ void host_source_put_whole(struct host_source *src, const uint8_t *buf,
 /** There are bytes to look at: run the parser on the NEXUS work queue. */
 void host_link_kick(void);
 
+/* ---- host_touchpad.c, with CONFIG_NEXUS_HOST_TOUCHPAD --------------------
+ * Both on the NEXUS work queue only. */
+
+#if IS_ENABLED(CONFIG_NEXUS_HOST_TOUCHPAD)
+/** A line from the believed host: N, A, P and W are passed on. */
+void host_touchpad_line(char key, const char *val);
+/** That host, or its companion, is gone. */
+void host_touchpad_forget(void);
+#else
+static inline void host_touchpad_line(char key, const char *val)
+{
+	ARG_UNUSED(key);
+	ARG_UNUSED(val);
+}
+static inline void host_touchpad_forget(void)
+{
+}
+#endif
+
 /* ---- host_link_usb.c, with CONFIG_NEXUS_HOST_LINK_USB -------------------- */
 
 extern struct host_source host_usb;

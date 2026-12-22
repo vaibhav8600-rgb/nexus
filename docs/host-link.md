@@ -265,6 +265,42 @@ nice!nano dongle with both transports and Remote Input built in).
 - [ ] nRF Connect, from the active host: `C 4` and `2\n` as two writes shows
       CPU 42.
 
+## NEXUS Touchpad
+
+With a [NEXUS Touchpad](https://github.com/vaibhav8600-rgb/nexus-touchpad) as
+the third split peripheral, the dongle passes two things on to it
+(`CONFIG_NEXUS_HOST_TOUCHPAD`, on by itself once
+`CONFIG_ZMK_SPLIT_BLE_CENTRAL_PERIPHERALS` is 3):
+
+- **The track**, title and artist, at the top of its shortcut pages. Grey
+  while paused.
+- **The page for the app in front.** Switch to VS Code and an open shortcut
+  pad turns to Developer; switch to Spotify and it turns to Media. It turns
+  once, when the app changes, so you can still swipe to another page. It
+  never opens the pad by itself, and leaves the jog dial, the game pad and
+  the TV remote alone. Windows only: the Python companion sends the track,
+  not the app.
+
+Which app goes with which page is in `%LOCALAPPDATA%\NEXUS\pages.json`, made
+the first time the installed companion runs:
+
+```json
+{ "follow": true, "other": 1, "apps": { "Code": 4, "Spotify": 2 } }
+```
+
+A number is a page, counted from 1; `0` means stay on the page shown. `other`
+is every app not listed, and `"follow": false` turns it off. Names are the
+program's, as Task Manager's Details tab has them, without `.exe`. A saved
+change counts at once.
+
+Only the page's number leaves the companion. The app's name is not sent, not
+logged, and never told to Buddy.
+
+It reaches the touchpad as presses of a behavior of its own, which ZMK
+already carries to a peripheral: eight characters a message, a few messages
+when something changes and again every ten seconds, so a touchpad that was
+asleep catches up.
+
 ## The protocol
 
 Lines of text, `\n` terminated, at any rate you like. One letter, a space, a
@@ -280,6 +316,7 @@ firmware without breaking it.
 | `N So What` | The track title. Empty clears it. Truncated at 39 characters. |
 | `A Miles Davis` | Its artist, the same way. |
 | `P 1` | Playing (`1`) or paused (`0`). The level bars move only while it plays. Never sent means playing. |
+| `W 4` | The shortcut page that fits the app in front, for a [NEXUS Touchpad](#nexus-touchpad): 1 is its first, `0` means stay. |
 | `X` | The companion is quitting. Load and track read unknown again immediately; the clock and date keep counting. |
 
 With `CONFIG_NEXUS_BUDDY` five more letters drive [Buddy's face](buddy.md).

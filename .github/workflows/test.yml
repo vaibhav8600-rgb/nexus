@@ -44,6 +44,11 @@ jobs:
              -Isrc/host -o /tmp/test_host_lines \
              tests/host/test_host_lines.c src/host/host_lines.c
           /tmp/test_host_lines
+          cc -std=c11 -Wall -Wextra -Werror -O1 -g \
+             -fsanitize=address,undefined -fno-sanitize-recover=all \
+             -Isrc/host -o /tmp/test_host_touchpad \
+             tests/host/test_host_touchpad.c
+          /tmp/test_host_touchpad
 
       - name: Buddy's face animation
         run: |
