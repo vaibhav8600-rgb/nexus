@@ -17,8 +17,9 @@
 
 #include "host_lines.h"
 
-/* A ring holds a whole burst: a full update is under 150 bytes. */
-#define HOST_RING_SIZE 256
+/* A ring holds a whole burst: a full update is under 200 bytes, and a cover
+ * comes three lines, 213 bytes, at a time. */
+#define HOST_RING_SIZE 512
 
 /*
  * One wire, and everything that belongs to it alone. Two wires must never
@@ -56,6 +57,31 @@ void host_source_put_whole(struct host_source *src, const uint8_t *buf,
 
 /** There are bytes to look at: run the parser on the NEXUS work queue. */
 void host_link_kick(void);
+
+/* ---- host_touchpad.c, with CONFIG_NEXUS_HOST_TOUCHPAD --------------------
+ * Both on the NEXUS work queue only. */
+
+#if IS_ENABLED(CONFIG_NEXUS_HOST_TOUCHPAD)
+/** A line the parser took from the believed host: N, A, P, W, O, I and J are
+ *  passed on, and any line says the companion is there. */
+void host_touchpad_line(char key, const char *val);
+/** The companion has gone quiet: hidden, and kept for when it is back. */
+void host_touchpad_quiet(void);
+/** It quit, or the host is another one: nothing of it is kept. */
+void host_touchpad_forget(void);
+#else
+static inline void host_touchpad_line(char key, const char *val)
+{
+	ARG_UNUSED(key);
+	ARG_UNUSED(val);
+}
+static inline void host_touchpad_quiet(void)
+{
+}
+static inline void host_touchpad_forget(void)
+{
+}
+#endif
 
 /* ---- host_link_usb.c, with CONFIG_NEXUS_HOST_LINK_USB -------------------- */
 

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     NEXUS companion for Windows. Needs nothing installed.
 
@@ -71,11 +71,19 @@ $TEXT_MAX = 39          # NEXUS_HOST_TEXT - 1; the dongle truncates anyway
 # The dongle draws minutes, so a resend inside the same one costs no repaint.
 $CLOCK_EVERY = 10
 $NP_EVERY = 10          # seconds between resends of the track, changed or not
+$COVER_EVERY = 120      # and of its cover, 14 KB: the dongle keeps what it has
+$WEATHER_EVERY = 1800    # between looks at the weather, for the touchpad
+$COVER_LINES = 3        # of the cover at a time, 50 ms apart: the dongle holds 512 bytes
 
 # The host link's Bluetooth service (docs/host-link.md): one characteristic,
 # written without response.
 $BLE_SERVICE = [guid]'bbb8ee45-91c5-40fb-8c33-1c8b9c4795cc'
 $BLE_RX = [guid]'40064c5a-dc78-4b9e-b148-9e13bcbd7708'
+# A NEXUS Touchpad that is this PC's own mouse - no dongle between - takes the
+# same lines: over Bluetooth in a service like it, over USB in HID reports.
+$PAD_SERVICE = [guid]'438c3e23-d558-48e9-b52f-12f300a5c396'
+$PAD_RX = [guid]'cefe3bba-4361-425e-932e-6637fb5069f7'
+$PAD_LINES = '^[TDCMGUONAQHPYIJWX]( |$)'   # all but Buddy's: it has no face to move
 $BLE_CHUNK = 20         # what every Bluetooth link carries in one write
 $BLE_RESCAN = 10        # seconds between looks for the dongle over Bluetooth
 
@@ -143,6 +151,8 @@ $DICTATE_KEYS = 'Ctrl+Alt+Shift+D'
 $EXPLAIN_VK = 0x45
 $EXPLAIN_KEYS = 'Ctrl+Alt+Shift+E'
 
+# Which touchpad page goes with which app (Get-AppPage).
+$PAGES_FILE = Join-Path $HOME_DIR 'pages.json'
 # What Buddy has been asked to remember, from one day to the next: on this PC
 # only, and read into each conversation's prompt (BuddyVoice's Memory).
 $MEMORY_FILE = Join-Path $HOME_DIR 'memory.json'
@@ -346,6 +356,20 @@ if ($Install) {
     return
 }
 
+function Test-NexusUsb {
+    <#  Whether a dongle is on USB, from Windows' own list of what its serial
+        driver runs now: no wait. Get-NexusPorts takes seconds on a busy PC,
+        and while it does nothing is sent: with the dongle reached over
+        Bluetooth, looking for a cable that way every few seconds made it
+        think that this PC had gone. If there is no such list, true: ask. #>
+    $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Services\usbser\Enum')
+    if (-not $k) { return $true }
+    try {
+        foreach ($v in $k.GetValueNames()) { if ("$($k.GetValue($v))" -match 'VID_1D50&PID_615E') { return $true } }
+        $false
+    } finally { $k.Close() }
+}
+
 function Get-NexusPorts {
     <#  ZMK's USB id is 1D50:615E. With Studio built in, the dongle has two
         serial interfaces: ZMK Studio's RPC and the host link. #>
@@ -496,7 +520,7 @@ function Get-BleConnected {
     @($found)
 }
 
-function Get-BleCharacteristic($dev, [string]$mode) {
+function Get-BleCharacteristic($dev, [string]$mode, [guid]$service = $BLE_SERVICE, [guid]$rxId = $BLE_RX) {
     <#  The host link on $dev, as @{ Service; Rx } - its service and the
         characteristic to write to - or nothing. $mode is Cached - what
         Windows remembers, no radio - or Uncached, which asks the device.
@@ -518,13 +542,13 @@ function Get-BleCharacteristic($dev, [string]$mode) {
         so it is remembered in $script:bleBusy for whoever asked. #>
     $gatt = 'Windows.Devices.Bluetooth.GenericAttributeProfile'
     $cache = [Windows.Devices.Bluetooth.BluetoothCacheMode]::$mode
-    $svcs = Wait-WinRt ($dev.GetGattServicesForUuidAsync($BLE_SERVICE, $cache)) `
+    $svcs = Wait-WinRt ($dev.GetGattServicesForUuidAsync($service, $cache)) `
         ([type]"$gatt.GattDeviceServicesResult") 8000
     if ("$($svcs.Status)" -ne 'Success' -or $svcs.Services.Count -eq 0) { return }
     $svc = $svcs.Services[0]
     $rx = $null
     try {
-        $chars = Wait-WinRt ($svc.GetCharacteristicsForUuidAsync($BLE_RX, $cache)) `
+        $chars = Wait-WinRt ($svc.GetCharacteristicsForUuidAsync($rxId, $cache)) `
             ([type]"$gatt.GattCharacteristicsResult") 8000
         if ("$($chars.Status)" -eq 'AccessDenied') { $script:bleBusy = $true }
         if ("$($chars.Status)" -eq 'Success' -and $chars.Characteristics.Count -gt 0) {
@@ -536,7 +560,7 @@ function Get-BleCharacteristic($dev, [string]$mode) {
     if ($rx) { @{ Service = $svc; Rx = $rx } }
 }
 
-function Find-BleLink {
+function Find-BleLink([guid]$service = $BLE_SERVICE, [guid]$rxId = $BLE_RX) {
     <#  A connected Bluetooth device with the host link's service, as
         @{ Name; Device; Service; Rx } - or nothing. Close-BleLink gives it
         back.
@@ -545,7 +569,8 @@ function Find-BleLink {
         looking again every few seconds disturbs nobody's mouse. Windows
         remembers a paired device's services from when it paired, though, and
         a dongle reflashed since then has one more - so each device is also
-        asked over the air, once per run. #>
+        asked over the air, once per run - for each of the two services, the
+        dongle's and a touchpad's own. #>
     if (-not $script:bleReady) { return }
     $script:bleBusy = $false
     foreach ($d in Get-BleConnected) {
@@ -555,10 +580,10 @@ function Find-BleLink {
             $le = [Windows.Devices.Bluetooth.BluetoothLEDevice]
             $dev = Wait-WinRt ($le::FromIdAsync($d.Id)) $le 5000
             if ($dev) {
-                $got = Get-BleCharacteristic $dev 'Cached'
-                if (-not $got -and -not $script:bleAsked[$d.Id]) {
-                    $script:bleAsked[$d.Id] = $true
-                    $got = Get-BleCharacteristic $dev 'Uncached'
+                $got = Get-BleCharacteristic $dev 'Cached' $service $rxId
+                if (-not $got -and -not $script:bleAsked["$service $($d.Id)"]) {
+                    $script:bleAsked["$service $($d.Id)"] = $true
+                    $got = Get-BleCharacteristic $dev 'Uncached' $service $rxId
                 }
             }
         } catch {
@@ -610,36 +635,190 @@ function Close-BleLink($link) {
     [GC]::WaitForPendingFinalizers()
 }
 
+# ---- a touchpad on USB ---------------------------------------------------------
+#
+# A NEXUS Touchpad plugged into this PC is a HID device with a collection of
+# its own for these lines (nexus-touchpad, src/usb_direct.c). Its serial port
+# is the shortcut editor's, and stays free for it. Its feature report says
+# whether its keys go to this PC now: beside a dongle, plugged in to charge,
+# they do not, and it is left alone.
+
+$PAD_CS = @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+namespace Nexus {
+public sealed class Pad : IDisposable {
+    [DllImport("hid.dll")] static extern void HidD_GetHidGuid(out Guid g);
+    [DllImport("hid.dll")] static extern bool HidD_GetPreparsedData(SafeFileHandle h, out IntPtr data);
+    [DllImport("hid.dll")] static extern bool HidD_FreePreparsedData(IntPtr data);
+    [DllImport("hid.dll")] static extern int HidP_GetCaps(IntPtr data, [Out] ushort[] caps);
+    [DllImport("hid.dll", SetLastError = true)] static extern bool HidD_SetOutputReport(SafeFileHandle h, byte[] b, int n);
+    [DllImport("hid.dll", SetLastError = true)] static extern bool HidD_GetFeature(SafeFileHandle h, byte[] b, int n);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Get_Device_Interface_List_SizeW(out int n, ref Guid g, string id, int flags);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Get_Device_Interface_ListW(ref Guid g, string id, [Out] char[] list, int n, int flags);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr sec, uint how, uint flags, IntPtr t);
+
+    const byte ID = 4;
+    const int TEXT = 63;
+    SafeFileHandle h;
+
+    // The touchpad's collection for the lines, or null.
+    public static Pad Find() {
+        Guid g;
+        int n;
+        HidD_GetHidGuid(out g);
+        if (CM_Get_Device_Interface_List_SizeW(out n, ref g, null, 0) != 0 || n < 2) return null;
+        var all = new char[n];
+        if (CM_Get_Device_Interface_ListW(ref g, null, all, n, 0) != 0) return null;
+        foreach (string path in new string(all).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries)) {
+            if (path.IndexOf("VID_1D50&PID_615F", StringComparison.OrdinalIgnoreCase) < 0) continue;
+            // Read and write, shared: Windows refuses that for its mouse and
+            // keyboard, which are not wanted.
+            var f = CreateFileW(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+            if (!f.IsInvalid && Ours(f)) return new Pad { h = f };
+            f.Dispose();
+        }
+        return null;
+    }
+
+    static bool Ours(SafeFileHandle f) {
+        IntPtr data;
+        if (!HidD_GetPreparsedData(f, out data)) return false;
+        var caps = new ushort[32]; // HIDP_CAPS: usage, usage page, input, output, feature length
+        try { HidP_GetCaps(data, caps); } finally { HidD_FreePreparsedData(data); }
+        return caps[1] == 0xFF4E && caps[3] == TEXT + 1 && caps[4] == 2;
+    }
+
+    // Whether its keys go to this PC. Throws when it has gone.
+    public bool InUse() {
+        var b = new byte[] { ID, 0 };
+        if (!HidD_GetFeature(h, b, b.Length)) throw new System.ComponentModel.Win32Exception();
+        return b[1] == 1;
+    }
+
+    public void Send(string text) {
+        for (int at = 0; at < text.Length; at += TEXT) {
+            var b = new byte[TEXT + 1];
+            b[0] = ID;
+            for (int i = 0; i < TEXT && at + i < text.Length; i++) b[i + 1] = (byte)(text[at + i] & 127);
+            if (!HidD_SetOutputReport(h, b, b.Length)) throw new System.ComponentModel.Win32Exception();
+        }
+    }
+
+    public void Dispose() { h.Dispose(); }
+}
+}
+'@
+$script:padReady = $false
+
+function Initialize-Pad {
+    try {
+        Add-Type -TypeDefinition $PAD_CS -ErrorAction Stop
+        $script:padReady = $true
+    } catch {
+        Write-Verbose "touchpad: $(Get-Reason $_)"
+    }
+}
+
 function ConvertTo-Panel([string]$text) {
-    # Fold to what the panel's font covers: ASCII 32..90, upper case only.
-    # The firmware does this too and does not trust us to - but doing it
-    # here keeps the wire carrying only what can be drawn, and means a title
-    # reads correctly on firmware built before that fold existed.
-    $s = -join ($text.Trim().ToUpper().ToCharArray() |
-        Where-Object { [int]$_ -ge 32 -and [int]$_ -le 90 })
+    # Printable ASCII. The dongle's own font has capitals only, and it folds
+    # to them itself; a NEXUS Touchpad shows both cases. What has a plain
+    # form is given it: an accent goes, its letter stays.
+    try { $text = $text.Normalize([Text.NormalizationForm]::FormKD) } catch {}   # half a character
+    $text = $text -replace '[\u2010-\u2015]', '-' -replace '[\u2018\u2019]', "'" -replace '[\u201C\u201D]', '"'
+    $s = (-join ($text.ToCharArray() |
+        Where-Object { [int]$_ -ge 32 -and [int]$_ -le 126 })).Trim()
     if ($s.Length -gt $TEXT_MAX) { $s = $s.Substring(0, $TEXT_MAX) }
     $s
 }
 
+# What the touchpad's dashboard shows of the PC besides its load: minutes
+# since it started, how full Windows' disk is, percent (255: not known), and
+# the network's traffic, both ways, in tenths of a KB/s (16777215: not known)
+# - since the last look, over whatever has a way out.
+$script:netWas = $null
+
+function Get-HealthLine {
+    $disk = 255
+    try {
+        $d = New-Object IO.DriveInfo $env:SystemDrive
+        $disk = [int][math]::Round(100 * (1 - $d.TotalFreeSpace / $d.TotalSize))
+    } catch {}
+    $net = 16777215
+    try {
+        $sum = 0
+        foreach ($n in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            if ("$($n.OperationalStatus)" -ne 'Up' -or "$($n.NetworkInterfaceType)" -in 'Loopback', 'Tunnel' -or
+                -not $n.GetIPProperties().GatewayAddresses.Count) { continue }
+            $s = $n.GetIPStatistics()
+            $sum += $s.BytesReceived + $s.BytesSent
+        }
+        $now = [Diagnostics.Stopwatch]::GetTimestamp() / [Diagnostics.Stopwatch]::Frequency
+        # Less than before: a network has gone, and nothing can be said.
+        if ($script:netWas -and $sum -ge $script:netWas[1] -and $now -gt $script:netWas[0]) {
+            $rate = ($sum - $script:netWas[1]) / ($now - $script:netWas[0]) / 102.4
+            $net = [int][math]::Min($rate, 16777214)
+        }
+        $script:netWas = @($now, $sum)
+    } catch {}
+    $up = [int][math]::Floor([Diagnostics.Stopwatch]::GetTimestamp() / [Diagnostics.Stopwatch]::Frequency / 60)
+    "U $up $disk $net"
+}
+
 # Title, artist - each already folded - and whether it is playing (1) or
 # paused (0). Two empty strings and 0 for nothing.
+# Where it is, in seconds, and how long (0: not said) go in $script:npAt, and
+# its picture, unread, in $script:npThumb; its album in $script:npAlbum.
+$script:npAt = @(0, 0)
+$script:npAlbum = ''
+$script:npThumb = $null
+$script:npMgr = $null
+
+function Get-Position($line, $playing, $now = [DateTimeOffset]::Now) {
+    <#  The seconds gone and the length, from a session's timeline. Players
+        report the position now and then, so the time since is added. #>
+    $len = ($line.EndTime - $line.StartTime).TotalSeconds
+    if ($len -lt 1 -or $len -gt 65535) { return @(0, 0) }   # a live stream, or not said
+    $at = ($line.Position - $line.StartTime).TotalSeconds
+    $since = ($now - $line.LastUpdatedTime).TotalSeconds
+    if ($playing -and $since -gt 0 -and $since -lt 65535) { $at += $since }
+    @([int][math]::Floor([math]::Max(0, [math]::Min($at, $len))), [int]$len)
+}
+
 function Get-NowPlaying {
+    $script:npAt = @(0, 0)
+    $script:npAlbum = ''
+    $script:npThumb = $null
     if (-not $script:npReady) { return @('', '', 0) }
+    $used = @()
     try {
-        $mgrType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]
-        $mgr = Wait-WinRt ($mgrType::RequestAsync()) $mgrType
+        # Asked for once, and the sessions given back below: Windows tells
+        # each one still held of every change in the player, and a second's
+        # worth more of them all day long had this and Windows' own media
+        # service at several cores.
+        if (-not $script:npMgr) {
+            $mgrType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]
+            $script:npMgr = Wait-WinRt ($mgrType::RequestAsync()) $mgrType
+        }
+        $mgr = $script:npMgr
 
         # Prefer whatever is actually playing. With a paused YouTube tab and
         # music running, the "current" session is not always the one making
         # the noise, and the noise is what you want named.
         $session = $null
-        foreach ($s in $mgr.GetSessions()) {
+        $used = @($mgr.GetSessions())
+        foreach ($s in $used) {
             if ($s.GetPlaybackInfo().PlaybackStatus -eq 'Playing') {
                 $session = $s; break
             }
         }
-        if (-not $session) { $session = $mgr.GetCurrentSession() }
-        if (-not $session) { return @('', '', 0) }
+        if (-not $session) {
+            $session = $mgr.GetCurrentSession()
+            if (-not $session) { return @('', '', 0) }
+            $used += $session
+        }
 
         $propType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties]
         $p = Wait-WinRt ($session.TryGetMediaPropertiesAsync()) $propType
@@ -648,11 +827,393 @@ function Get-NowPlaying {
         # and splitting a joined string back apart breaks on every title
         # that has a dash in it.
         $playing = if ($session.GetPlaybackInfo().PlaybackStatus -eq 'Playing') { 1 } else { 0 }
-        return @((ConvertTo-Panel "$($p.Title)"), (ConvertTo-Panel "$($p.Artist)"), $playing)
+        $script:npThumb = $p.Thumbnail
+        $title, $artist, $album = "$($p.Title)", "$($p.Artist)", "$($p.AlbumTitle)"
+        # Apple Music says "artist, long dash, album" for the artist, and no album.
+        if (-not $album -and $artist -match '^(.+?) \u2014 (.+)$') { $artist, $album = $Matches[1, 2] }
+        $script:npAlbum = ConvertTo-Panel $album
+        $shown = ConvertTo-Panel $title
+        # In letters the panel has not: still a song, not nothing.
+        if ($title -and -not $shown) { $shown = 'Playing' }
+        try { $script:npAt = Get-Position $session.GetTimelineProperties() $playing } catch {}
+        return @($shown, (ConvertTo-Panel $artist), $playing)
     } catch {
         # A session can vanish between listing it and asking about it.
         Write-Verbose "now playing: $($_.Exception.Message)"
+        $script:npMgr = $null   # another next time, in case it was that
         return @('', '', 0)
+    } finally {
+        foreach ($s in $used) {
+            try { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($s) } catch {}
+        }
+    }
+}
+
+# ---- the touchpad's music screen ---------------------------------------------
+#
+# The volume, and the song's cover made small enough for the radio: 64 x 64
+# pixels in 2 KB (BC1, as graphics cards read), to be there soon, then 128 x
+# 128 in 8, with two colours picked from it for the rest of the screen. Only
+# to the dongle; no picture is kept.
+
+$MUSIC_CS = @'
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace Nexus {
+[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class DeviceEnumerator { }
+[ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IDeviceEnumerator {
+    [PreserveSig] int EnumAudioEndpoints(int flow, int mask, out IntPtr devices);
+    [PreserveSig] int GetDefaultAudioEndpoint(int flow, int role, out IDevice device);
+}
+[ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IDevice {
+    [PreserveSig] int Activate(ref Guid id, int context, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object made);
+}
+[ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IEndpointVolume {
+    [PreserveSig] int Register(IntPtr p);
+    [PreserveSig] int Unregister(IntPtr p);
+    [PreserveSig] int GetChannelCount(out uint n);
+    [PreserveSig] int SetLevel(float db, IntPtr context);
+    [PreserveSig] int SetScalar(float v, IntPtr context);
+    [PreserveSig] int GetLevel(out float db);
+    [PreserveSig] int GetScalar(out float v);
+}
+
+public static class Music {
+    // Windows' volume, 0-100, or 255 when there is nothing to play on.
+    public static int Volume() {
+        object all = null, vol = null;
+        IDevice dev = null;
+        try {
+            all = new DeviceEnumerator();
+            if (((IDeviceEnumerator)all).GetDefaultAudioEndpoint(0, 1, out dev) != 0) return 255;
+            Guid id = typeof(IEndpointVolume).GUID;
+            if (dev.Activate(ref id, 23, IntPtr.Zero, out vol) != 0) return 255;
+            float v;
+            return ((IEndpointVolume)vol).GetScalar(out v) == 0 ? (int)Math.Round(v * 100) : 255;
+        } catch { return 255; }
+        finally {
+            foreach (object o in new object[] { vol, dev, all }) if (o != null) Marshal.ReleaseComObject(o);
+        }
+    }
+
+    // The middle square of a picture, n x n pixels.
+    static double[][] Small(Image pic, int n) {
+        double[][] px = new double[n * n][];
+        using (var small = new Bitmap(n, n, PixelFormat.Format24bppRgb)) {
+            using (var g = Graphics.FromImage(small))
+            using (var edge = new ImageAttributes()) {
+                int side = Math.Min(pic.Width, pic.Height); // the middle square
+                edge.SetWrapMode(WrapMode.TileFlipXY);      // no dark rim
+                g.Clear(Color.Black);
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.DrawImage(pic, new Rectangle(0, 0, n, n), (pic.Width - side) / 2, (pic.Height - side) / 2,
+                            side, side, GraphicsUnit.Pixel, edge);
+            }
+            for (int i = 0; i < n * n; i++) {
+                Color c = small.GetPixel(i % n, i / n);
+                px[i] = new double[] { c.R, c.G, c.B };
+            }
+        }
+        return px;
+    }
+
+    // A picture file as the dongle's lines: I, its number and colours, then
+    // J, 48 bytes each of BC1 (4 x 4 blocks of 8 bytes), 64 x 64 pixels and
+    // then 128 x 128.
+    public static string[] Cover(byte[] file) {
+        double[][] px = null;
+        byte[] bits = new byte[2048 + 8192];
+        using (var pic = Image.FromStream(new MemoryStream(file)))
+            for (int n = 64, at = 0; n <= 128; n *= 2) {
+                double[][] p = Small(pic, n);
+                if (px == null) px = p;
+                for (int b = 0; b < n * n / 16; b++, at += 8) {
+                    double[][] t = new double[16][];
+                    for (int i = 0; i < 16; i++) t[i] = p[(b / (n / 4) * 4 + i / 4) * n + b % (n / 4) * 4 + i % 4];
+                    Block(t, bits, at);
+                }
+            }
+        uint h = 2166136261; // FNV-1a: the picture's number, never 0
+        foreach (byte v in bits) h = (h ^ v) * 16777619;
+        ushort accent, hue;
+        Colours(px, out accent, out hue);
+        var lines = new List<string>();
+        lines.Add(string.Format("I {0:X4} {1:X4} {2:X4}", Math.Max(1, (h ^ (h >> 16)) & 0xFFFF), accent, hue));
+        for (int at = 0; at < bits.Length; at += 48) {
+            byte[] part = new byte[48];
+            Array.Copy(bits, at, part, 0, Math.Min(48, bits.Length - at));
+            string s = (at / 48).ToString("X2") + Convert.ToBase64String(part);
+            int sum = 0;
+            foreach (char c in s) sum += c;
+            lines.Add("J " + s + (sum & 0xFF).ToString("X2"));
+        }
+        return lines.ToArray();
+    }
+
+    static ushort Pack(double[] c) {
+        Func<double, int, int> q = (v, m) => (int)Math.Round(Math.Max(0, Math.Min(255, v)) * m / 255);
+        return (ushort)(q(c[0], 31) << 11 | q(c[1], 63) << 5 | q(c[2], 31));
+    }
+
+    static double[] Unpack(int c) {
+        return new double[] { (c >> 11) * 255.0 / 31, (c >> 5 & 63) * 255.0 / 63, (c & 31) * 255.0 / 31 };
+    }
+
+    // One block: two colours at the ends of the line its pixels lie along,
+    // then those two fitted again to the pixels that chose them.
+    static void Block(double[][] t, byte[] to, int at) {
+        double[] mean = new double[3], axis = { 1, 1, 1 };
+        foreach (double[] p in t) for (int k = 0; k < 3; k++) mean[k] += p[k] / 16;
+        for (int n = 0; n < 8; n++) {
+            double[] next = new double[3];
+            foreach (double[] p in t) {
+                double d = 0;
+                for (int k = 0; k < 3; k++) d += (p[k] - mean[k]) * axis[k];
+                for (int k = 0; k < 3; k++) next[k] += (p[k] - mean[k]) * d;
+            }
+            double len = Math.Sqrt(next[0] * next[0] + next[1] * next[1] + next[2] * next[2]);
+            if (len < 1e-6) break;
+            for (int k = 0; k < 3; k++) axis[k] = next[k] / len;
+        }
+        double lo = 0, hi = 0;
+        foreach (double[] p in t) {
+            double d = 0;
+            for (int k = 0; k < 3; k++) d += (p[k] - mean[k]) * axis[k];
+            lo = Math.Min(lo, d); hi = Math.Max(hi, d);
+        }
+        double[] a = new double[3], b = new double[3];
+        for (int k = 0; k < 3; k++) { a[k] = mean[k] + axis[k] * hi; b[k] = mean[k] + axis[k] * lo; }
+        double best = double.MaxValue;
+        for (int n = 0; n < 3; n++) {
+            int c0 = Pack(a), c1 = Pack(b);
+            if (c0 < c1) { int s = c0; c0 = c1; c1 = s; }
+            double[] e0 = Unpack(c0), e1 = Unpack(c1);
+            double[] w = { 1, 0, 2 / 3.0, 1 / 3.0 };
+            uint pick = 0;
+            double err = 0, aa = 0, ab = 0, bb = 0;
+            double[] ax = new double[3], bx = new double[3];
+            for (int i = 0; i < 16; i++) {
+                int near = 0;
+                double least = double.MaxValue;
+                for (int j = 0; j < (c0 == c1 ? 1 : 4); j++) {
+                    double d = 0;
+                    for (int k = 0; k < 3; k++) { double v = e0[k] * w[j] + e1[k] * (1 - w[j]) - t[i][k]; d += v * v; }
+                    if (d < least) { least = d; near = j; }
+                }
+                pick |= (uint)near << (2 * i);
+                err += least;
+                double u = w[near];
+                aa += u * u; ab += u * (1 - u); bb += (1 - u) * (1 - u);
+                for (int k = 0; k < 3; k++) { ax[k] += u * t[i][k]; bx[k] += (1 - u) * t[i][k]; }
+            }
+            if (err < best) {
+                best = err;
+                to[at] = (byte)c0; to[at + 1] = (byte)(c0 >> 8); to[at + 2] = (byte)c1; to[at + 3] = (byte)(c1 >> 8);
+                for (int i = 0; i < 4; i++) to[at + 4 + i] = (byte)(pick >> (8 * i));
+            }
+            double det = aa * bb - ab * ab;
+            if (Math.Abs(det) < 1e-6) break;
+            for (int k = 0; k < 3; k++) { a[k] = (ax[k] * bb - bx[k] * ab) / det; b[k] = (bx[k] * aa - ax[k] * ab) / det; }
+        }
+    }
+
+    static double[] Hsv(double h, double s, double v) {
+        double[] c = new double[3];
+        for (int k = 0; k < 3; k++) {
+            double x = (h * 6 + new double[] { 0, 4, 2 }[k]) % 6; // from each channel's own peak
+            c[k] = 255 * v * (1 - s * Math.Max(0, Math.Min(1, Math.Min(x, 6 - x) - 1)));
+        }
+        return c;
+    }
+
+    // The screen's colours from the picture's: its strongest hue, bright for
+    // the controls and dark for behind them. A grey picture gets a cool grey.
+    static void Colours(double[][] px, out ushort accent, out ushort hue) {
+        double[] weight = new double[24], x = new double[24], y = new double[24];
+        double total = 0;
+        foreach (double[] p in px) {
+            double max = Math.Max(p[0], Math.Max(p[1], p[2])), d = max - Math.Min(p[0], Math.Min(p[1], p[2]));
+            if (d < 1) continue;
+            double h = max == p[0] ? (p[1] - p[2]) / d + 6 : max == p[1] ? (p[2] - p[0]) / d + 2 : (p[0] - p[1]) / d + 4;
+            h = h % 6 / 6;
+            double w = d * d / 65025; // vivid pixels count for more
+            int b = (int)(h * 24) % 24;
+            weight[b] += w; total += w;
+            x[b] += w * Math.Cos(h * 2 * Math.PI); y[b] += w * Math.Sin(h * 2 * Math.PI);
+        }
+        int top = 0;
+        Func<int, double> near = b => weight[b] + (weight[(b + 1) % 24] + weight[(b + 23) % 24]) / 2;
+        for (int b = 1; b < 24; b++) if (near(b) > near(top)) top = b;
+        double at = Math.Atan2(y[top], x[top]) / (2 * Math.PI);
+        if (at < 0) at += 1;
+        double s = Math.Min(1, Math.Sqrt(total / px.Length) * 3); // how colourful it is at all
+        if (total / px.Length < 0.002) { at = 0.62; s = 0.25; }
+        accent = Pack(Hsv(at, 0.25 + 0.35 * s, 1));
+        hue = Pack(Hsv(at, 0.3 + 0.42 * s, 0.72));
+    }
+}
+}
+'@
+$script:musicReady = $false
+$script:coverKey = ''        # the picture last made into lines
+$script:coverLines = @('I 0000 0000 0000')   # those lines: none, to begin with
+$script:coverMissing = 0     # rounds a song has had no picture
+
+function Initialize-Music {
+    try {
+        Add-Type -TypeDefinition $MUSIC_CS -ReferencedAssemblies System.Drawing -ErrorAction Stop
+        [Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType = WindowsRuntime] | Out-Null
+        # By reflection: PowerShell cannot tell which overload a WinRT stream is for.
+        $in = [Windows.Storage.Streams.IInputStream, Windows.Storage.Streams, ContentType = WindowsRuntime]
+        $script:asStream = [System.IO.WindowsRuntimeStreamExtensions].GetMethod('AsStreamForRead', [type[]]@($in))
+        $script:musicReady = $true
+    } catch {
+        Write-Verbose "music screen: $(Get-Reason $_)"
+    }
+}
+
+function Read-Thumbnail($thumb) {
+    $stream = Wait-WinRt ($thumb.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
+    $from = $script:asStream.Invoke($null, @($stream))
+    $to = New-Object IO.MemoryStream
+    try {
+        if ($from.Length -gt 16MB) { throw 'too large' }
+        $from.CopyTo($to)
+    } finally { $from.Dispose() }
+    , $to.ToArray()
+}
+
+# True when the song's cover is another one than before; its lines are then in
+# $script:coverLines.
+function Update-Cover([string]$title, $thumb) {
+    if (-not $script:musicReady) { return $false }
+    $key = ''
+    $bytes = $null
+    if ($title -and $thumb) {
+        try {
+            $bytes = Read-Thumbnail $thumb
+            $key = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes))
+        } catch {
+            Write-Verbose "cover: $(Get-Reason $_)"
+        }
+    }
+    if ($key) { $script:coverMissing = 0 }
+    # A player names a new song before it has the picture: wait a moment
+    # before saying that there is none.
+    elseif ($title -and ++$script:coverMissing -lt 3) { return $false }
+    if ($key -eq $script:coverKey) { return $false }
+    $lines = @('I 0000 0000 0000')
+    try {
+        if ($key) { $lines = [Nexus.Music]::Cover($bytes) }
+    } catch {
+        Write-Verbose "cover: $(Get-Reason $_)"   # not a picture Windows can read
+    }
+    $script:coverKey = $key
+    $script:coverLines = $lines
+    $true
+}
+
+# ---- the touchpad's page for the app in front --------------------------------
+#
+# A NEXUS Touchpad's shortcut pad turns to the page for the app in use. Only
+# the page's number is sent, to the dongle; the app's name stays in this
+# function - not in a log, and never told to Buddy or Gemini.
+
+$PAGES_DEFAULT = @'
+{
+  "help": "Which NEXUS Touchpad shortcut page goes with which app: 1 is the first page, 0 means stay on the page shown. Names are Task Manager's (Details), without .exe. 'other' is every app not listed. follow: false turns this off. Saved changes count at once.",
+  "follow": true,
+  "other": 1,
+  "apps": {
+    "Code": 4, "Code - Insiders": 4, "Cursor": 4, "devenv": 4, "idea64": 4, "pycharm64": 4,
+    "studio64": 4, "sublime_text": 4, "WindowsTerminal": 4, "pwsh": 4,
+    "Spotify": 2, "AppleMusic": 2, "iTunes": 2, "vlc": 2, "Microsoft.Media.Player": 2,
+    "explorer": 0, "powershell": 0, "SearchHost": 0, "StartMenuExperienceHost": 0,
+    "ShellExperienceHost": 0, "TextInputHost": 0, "LockApp": 0
+  }
+}
+'@
+$script:pages = $null
+$script:pagesAt = $null      # when the file read was last saved
+$script:pagesBad = $null     # the same, of one that could not be read
+$script:pageOf = @([uint32]0, 0)   # the last program in front, and its page
+$script:fgReady = $false
+
+function Initialize-AppPage {
+    try {
+        Add-Type -Namespace Nexus -Name Foreground -ErrorAction Stop -MemberDefinition @'
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+'@
+        # Beside the installed copy, to be edited; never over one that is there.
+        if ((Test-Path $HOME_DIR) -and -not (Test-Path $PAGES_FILE)) {
+            Set-Content $PAGES_FILE $PAGES_DEFAULT -Encoding UTF8
+        }
+        $script:fgReady = $true
+    } catch {
+        Write-Verbose "app pages: $($_.Exception.Message)"
+    }
+}
+
+# The page a program's name asks for, 0-9: 0 to stay on the one shown.
+function Get-PageFor($pages, [string]$name) {
+    if (-not $pages -or $pages.follow -eq $false) { return 0 }
+    $n = $pages.other
+    if ($pages.apps -and $name) {
+        $own = $pages.apps.PSObject.Properties[$name]
+        if ($own) { $n = $own.Value }
+    }
+    $page = 0
+    if ([int]::TryParse("$n", [ref]$page) -and $page -ge 0 -and $page -le 9) { $page } else { 0 }
+}
+
+# The page for the app in front now, or 0 to say nothing: it is listed so, or
+# it cannot be told (a window just closing).
+# The taskbar, Start and Alt+Tab are 0 above, and so is Buddy's own window
+# (powershell): passing through them must not turn the page and back.
+function Get-AppPage {
+    if (-not $script:fgReady) { return 0 }
+    try {
+        $at = [IO.File]::GetLastWriteTimeUtc($PAGES_FILE)   # 1601 when there is none
+        if ($at -ne $script:pagesAt) {
+            try {
+                $script:pages = if (Test-Path $PAGES_FILE) {
+                    Get-Content $PAGES_FILE -Raw -ErrorAction Stop | ConvertFrom-Json
+                } else { $PAGES_DEFAULT | ConvertFrom-Json }
+                $script:pagesAt = $at
+                $script:pageOf = @([uint32]0, 0)
+            } catch {
+                # Half saved, or a comma missing: said once, tried again each
+                # round, and until then the pages from before.
+                if ($at -ne $script:pagesBad) {
+                    $script:pagesBad = $at
+                    Write-Warning "$PAGES_FILE cannot be read: $(Get-Reason $_)"
+                }
+                if (-not $script:pages) { $script:pages = $PAGES_DEFAULT | ConvertFrom-Json }
+            }
+        }
+        $id = [uint32]0
+        [void][Nexus.Foreground]::GetWindowThreadProcessId([Nexus.Foreground]::GetForegroundWindow(), [ref]$id)
+        if ($id -eq 0) { return 0 }
+        # Looking a program up is nearly all of the cost: once per switch.
+        if ($id -ne $script:pageOf[0]) {
+            $name = (Get-Process -Id $id -ErrorAction Stop).ProcessName
+            $script:pageOf = @($id, (Get-PageFor $script:pages $name))
+        }
+        $script:pageOf[1]
+    } catch {
+        0
     }
 }
 
@@ -1487,10 +2048,36 @@ public static class Machine {
 // The weather, for "what's the weather?": from Open-Meteo, free and with no
 // key, so it costs no Gemini quota. Where: gemini.json's "city", looked up by
 // Open-Meteo's geocoder, else Windows' own location (Set-WeatherPlace). Only
-// that place goes out, and only when asked.
+// that place goes out, and only when asked - or every half hour for the
+// touchpad's dashboard, once a "city" is set: Windows' location never is.
 public static class Weather {
     public static string City = "";
     public static double Lat = double.NaN, Lon = double.NaN;
+
+    // The last reading as the touchpad's line, and when it was taken.
+    public static volatile string Line = "";
+    static DateTime lineAt = DateTime.MinValue;
+    static int busy;
+
+    // A fresh Line, soon: never waits. One that has gone two hours without a
+    // new reading is no longer the weather.
+    public static void Refresh() {
+        if (DateTime.UtcNow - lineAt > TimeSpan.FromHours(2)) Line = "";
+        if (Interlocked.Exchange(ref busy, 1) == 1) return;
+        Thread t = new Thread(delegate () {
+            try { Now(); } catch { } finally { busy = 0; }
+        });
+        t.IsBackground = true;
+        t.Start();
+    }
+
+    // What the touchpad has a picture for: 1 clear, 2 partly cloudy, 3 cloud,
+    // 4 fog, 5 rain, 6 snow, 7 storm; and 8 more at night.
+    public static int Icon(int code, bool day) {
+        int i = code == 0 ? 1 : code <= 2 ? 2 : code == 3 ? 3 : code <= 48 ? 4 :
+                code >= 95 ? 7 : (code >= 71 && code <= 77) || code >= 85 ? 6 : 5;
+        return day ? i : i + 8;
+    }
 
     static string Get(string url) {
         ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
@@ -1554,7 +2141,7 @@ public static class Weather {
             throw new Exception("no location - put \"city\" in gemini.json, or turn on Windows location for desktop apps");
         Dictionary<string, object> w = json.DeserializeObject(Get(string.Format(CultureInfo.InvariantCulture,
             "https://api.open-meteo.com/v1/forecast?latitude={0:0.###}&longitude={1:0.###}" +
-            "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m" +
+            "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,is_day" +
             "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max" +
             "&forecast_days=2&timezone=auto", lat, lon))) as Dictionary<string, object>;
         Dictionary<string, object> cur = Get(w, "current") as Dictionary<string, object>;
@@ -1576,6 +2163,12 @@ public static class Weather {
             if (rain != null) x["rain_chance_percent"] = (int)Num(rain);
             d[when[i]] = x;
         }
+        Dictionary<string, object> today = d["today"] as Dictionary<string, object>;
+        Line = string.Format(CultureInfo.InvariantCulture, "Y {0} {1} {2} {3} {4}",
+            (int)(double)d["temperature_c"], (int)(double)today["high_c"], (int)(double)today["low_c"],
+            Icon((int)Num(Get(cur, "weather_code")), Num(Get(cur, "is_day")) != 0),
+            place.Split(',')[0]).Trim();
+        lineAt = DateTime.UtcNow;
         return d;
     }
 
@@ -5847,6 +6440,14 @@ if ($List) {
         Write-Output "$($c.Port): $what"
     }
     Write-Output ''
+    Initialize-Pad
+    $padUsb = if ($script:padReady) { [Nexus.Pad]::Find() }
+    Write-Output ('NEXUS Touchpad on USB (PID 615F): ' + $(
+        if (-not $padUsb) { 'none that takes these lines' }
+        elseif ($padUsb.InUse()) { 'in use by this PC <- the companion uses this' }
+        else { 'there, but its keys go elsewhere (its Output screen)' }))
+    if ($padUsb) { $padUsb.Dispose() }
+    Write-Output ''
     Write-Output 'Connected Bluetooth LE devices:'
     if (-not $script:bleReady) {
         Write-Output '  (Bluetooth is not available to this PowerShell)'
@@ -5855,6 +6456,7 @@ if ($List) {
         foreach ($d in Get-BleConnected) {
             $any = $true
             $has = $false
+            $pad = $null
             $script:bleBusy = $false
             try {
                 $le = [Windows.Devices.Bluetooth.BluetoothLEDevice]
@@ -5862,10 +6464,15 @@ if ($List) {
                 if ($dev) {
                     $got = Get-BleCharacteristic $dev 'Uncached'
                     $has = [bool]$got
+                    if (-not $got) {
+                        $pad = Get-BleCharacteristic $dev 'Uncached' $PAD_SERVICE $PAD_RX
+                        $got = $pad
+                    }
                     Close-BleLink @{ Device = $dev; Service = $(if ($got) { $got.Service }) }
                 }
             } catch {}
             $what = if ($has) { 'host link service <- the companion uses this' }
+                    elseif ($pad) { 'a touchpad of its own <- the companion uses this' }
                     elseif ($script:bleBusy) { 'host link service, in use (a companion is already running)' }
                     else { 'no host link service' }
             Write-Output "  $($d.Name): $what"
@@ -5917,9 +6524,28 @@ $script:moaned = @{}      # ports already complained about, so it is said once
 $script:waiting = $false
 $nextUsb = [datetime]::MinValue
 $nextBle = [datetime]::MinValue
+$padUsb = $null           # a touchpad on USB, whether or not it is in use
+$padUse = $false
+$padBle = $null           # and one over Bluetooth
+$nextPadUsb = [datetime]::MinValue
+$nextPadBle = [datetime]::MinValue
+$voiceBle = $false
 $lastClock = [datetime]::MinValue
 $lastNp = $null
 $lastNpAt = [datetime]::MinValue
+$lastPage = $null
+$lastPos = 0
+$lastPosAt = [datetime]::MinValue
+$lastVol = -1
+$coverLook = [datetime]::MinValue     # until then a cover may still be coming
+$coverAgain = [datetime]::MinValue
+$coverQueue = New-Object System.Collections.Queue
+$healthAt = [datetime]::MinValue
+$weatherAt = [datetime]::MinValue
+$lastWeather = ''
+Initialize-AppPage
+Initialize-Music
+Initialize-Pad
 
 # Buddy's state, kept whether or not it is on: a key pasted into gemini.json
 # while this runs turns it on at the next look, with no restart.
@@ -5948,6 +6574,77 @@ function Update-BuddyKey {
     Write-Output "buddy: Gemini ($script:GeminiModel)"
 }
 
+# To the dongle, every way it is reachable, and to a touchpad without one.
+function Send-Lines($lines) {
+    foreach ($name in @($open.Keys)) {
+        # The voice relay's thread writes to this port too; the same lock
+        # keeps its lines and these from interleaving mid-line.
+        $sp = $open[$name]
+        [Threading.Monitor]::Enter($sp)
+        try {
+            foreach ($line in $lines) {
+                try {
+                    $sp.WriteLine($line)
+                    Write-Verbose "$name > $line"
+                } catch {
+                    Write-Warning "$name lost: $(Get-Reason $_)"
+                    try { $sp.Close() } catch {}
+                    $open.Remove($name)
+                    break
+                }
+            }
+        } finally {
+            [Threading.Monitor]::Exit($sp)
+        }
+    }
+    if ($script:relay) { $script:relay.Ports = [IO.Ports.SerialPort[]]@($open.Values) }
+
+    # To Bluetooth as well when both are there. The dongle listens to the
+    # one that matches where its keys are going, and drops the other.
+    if ($ble) {
+        try {
+            Send-BleLines $ble $lines
+            Write-Verbose "bluetooth > $($lines -join ' | ')"
+        } catch {
+            Write-Warning "bluetooth $($ble.Name) lost: $(Get-Reason $_)"
+            Close-BleLink $ble
+            $script:ble = $null
+            # Look again at the next rescan, not at once: a PC going to
+            # sleep fails every write until it is awake.
+            $script:nextBle = (Get-Date).AddSeconds($BLE_RESCAN)
+        }
+    }
+
+    $own = @(@($lines) -cmatch $PAD_LINES)
+    if (-not $own.Count) { return }
+    if ($padUsb -and $padUse) {
+        try {
+            $padUsb.Send(($own -join "`n") + "`n")
+            Write-Verbose "touchpad > $($own -join ' | ')"
+        } catch { Close-PadUsb $_ }
+    }
+    if ($padBle) {
+        try {
+            Send-BleLines $padBle $own
+            Write-Verbose "touchpad, bluetooth > $($own -join ' | ')"
+        } catch {
+            Write-Warning "touchpad, bluetooth lost: $(Get-Reason $_)"
+            Close-BleLink $padBle
+            $script:padBle = $null
+            $script:nextPadBle = (Get-Date).AddSeconds($BLE_RESCAN)
+        }
+    }
+}
+
+function Close-PadUsb($why) {
+    Write-Warning "touchpad on USB lost: $(Get-Reason $why)"
+    $padUsb.Dispose()
+    $script:padUsb = $null
+    $script:padUse = $false
+}
+
+function Test-AnyLink { [bool]($open.Count -or $ble -or $padBle -or ($padUsb -and $padUse)) }
+
 Update-BuddyKey
 if ($Buddy) {
     $script:persona = Get-Content (Get-PersonaPath) -Raw -ErrorAction Stop | ConvertFrom-Json
@@ -5972,7 +6669,7 @@ try {
         # $BLE_RESCAN seconds, the same as the other way round.
         $nextUsb = (Get-Date).AddSeconds($(if ($ble) { $BLE_RESCAN } else { 3 }))
         # The host link port only - never Studio's. See Get-HostLinkPort.
-        $targets = if ($Port) { @($Port) } else { @(Get-HostLinkPort) }
+        $targets = if ($Port) { @($Port) } elseif (-not $ble -or (Test-NexusUsb)) { @(Get-HostLinkPort) }
         foreach ($name in $targets) {
             try {
                 $sp = New-Object System.IO.Ports.SerialPort($name, 115200)
@@ -6010,6 +6707,36 @@ try {
         }
     }
 
+    # A touchpad of its own on USB: asked every round whether its keys come
+    # here, and told everything when they begin to.
+    if ($useUsb -and $script:padReady) {
+        if (-not $padUsb -and (Get-Date) -ge $nextPadUsb) {
+            $nextPadUsb = (Get-Date).AddSeconds(3)
+            $padUsb = [Nexus.Pad]::Find()
+        }
+        if ($padUsb) {
+            try {
+                $was = $padUse
+                $padUse = $padUsb.InUse()
+                if ($padUse -and -not $was) {
+                    $fresh = $true
+                    Write-Output 'open touchpad on USB'
+                }
+            } catch { Close-PadUsb $_ }
+        }
+    }
+    # Not while Buddy talks over Bluetooth: looking holds up its mouth.
+    if ($useBle -and -not $padBle -and -not ($ble -and $voiceBle) -and (Get-Date) -ge $nextPadBle) {
+        $nextPadBle = (Get-Date).AddSeconds($BLE_RESCAN)
+        $busy = $script:bleBusy
+        $padBle = Find-BleLink $PAD_SERVICE $PAD_RX
+        $script:bleBusy = $busy -or $script:bleBusy
+        if ($padBle) {
+            $fresh = $true
+            Write-Output "open touchpad, bluetooth $($padBle.Name)"
+        }
+    }
+
     # The voice relay writes to whatever ports are open now. A new array
     # each time, so its thread never sees one half-changed. Over Bluetooth it
     # queues instead, for Send-VoiceBle.
@@ -6018,7 +6745,7 @@ try {
         $script:relay.BleOn = [bool]$ble
     }
 
-    if ($open.Count -eq 0 -and -not $ble) {
+    if (-not (Test-AnyLink)) {
         if (-not $script:waiting) {
             # Two different waits, and saying which saves a lot of
             # guessing: no dongle at all, or a dongle whose host link
@@ -6030,7 +6757,7 @@ try {
                 Write-Output ('dongle found over Bluetooth, but its host link service ' +
                               'is in use - is another copy running?')
             } else {
-                Write-Output 'waiting for the dongle'
+                Write-Output 'waiting for the dongle, or a touchpad'
             }
             $script:waiting = $true
         }
@@ -6049,6 +6776,7 @@ try {
         # A fresh link knows nothing about us: resend everything.
         $lastClock = [datetime]::MinValue
         $lastNp = $null
+        $coverAgain = [datetime]::MinValue
         if ($Buddy) { $script:bud.leaseAt = [datetime]::MinValue }
     }
 
@@ -6083,7 +6811,9 @@ try {
 
     try {
         if ($script:memInfo) {
-            $used = 100 * (1 - $script:memInfo.AvailablePhysicalMemory / $script:memInfo.TotalPhysicalMemory)
+            $free = $script:memInfo.AvailablePhysicalMemory
+            $used = 100 * (1 - $free / $script:memInfo.TotalPhysicalMemory)
+            $lines.Add('G ' + [int][math]::Round($free / 1GB * 10))   # tenths of a GB
         } elseif (-not $voiceBle) {
             $os = Get-CimInstance Win32_OperatingSystem
             $used = 100 * (1 - $os.FreePhysicalMemory / $os.TotalVisibleMemorySize)
@@ -6091,21 +6821,76 @@ try {
         if ($null -ne $used) { $lines.Add('M ' + [int][math]::Round($used)) }
     } catch {}
 
+    # Every third round is as often as the dongle passes it on.
+    if ((Get-Date) -ge $healthAt) {
+        $lines.Add((Get-HealthLine))
+        $healthAt = (Get-Date).AddSeconds(2.5)
+    }
+
     $title, $artist, $playing = Get-NowPlaying
-    $np = "$title|$artist|$playing"
+    $np = "$title|$artist|$script:npAlbum|$playing"
     # When it changes, and every $NP_EVERY seconds whether it has or not. The
     # link is one way: when you switch the keyboard to another host and back,
     # the dongle forgets the track, and nothing can tell this script to say
     # it again. The dongle ignores a value it already has, so the resend
     # costs it no repaint.
-    if ($np -ne $lastNp -or ((Get-Date) - $lastNpAt).TotalSeconds -ge $NP_EVERY) {
+    if ($np -ne $lastNp) { $coverLook = (Get-Date).AddSeconds(6) }
+    $npDue = $np -ne $lastNp -or ((Get-Date) - $lastNpAt).TotalSeconds -ge $NP_EVERY
+    # Where the song is, when it is not where it should be by now - another
+    # song, or someone skipped - and the volume. The touchpad counts on.
+    if ($script:musicReady) {
+        $pos, $len = $script:npAt
+        $vol = [Nexus.Music]::Volume()
+        $due = $lastPos
+        if ($playing) { $due += ((Get-Date) - $lastPosAt).TotalSeconds }
+        if ($npDue -or $vol -ne $lastVol -or [math]::Abs($pos - $due) -gt 2) {
+            $lines.Add("O $pos $len $vol")
+            $lastPos = $pos
+            $lastPosAt = Get-Date
+            $lastVol = $vol
+        }
+    }
+    if ($npDue) {
         $lines.Add("N $title")
         $lines.Add("A $artist")
+        $lines.Add("Q $script:npAlbum")
+        $lines.Add('H ' + (ConvertTo-Panel "$env:COMPUTERNAME"))
         # Playing or paused: the dongle moves its level bars only while
         # a track plays. Firmware from before P ignores it.
         $lines.Add("P $playing")
         $lastNp = $np
         $lastNpAt = Get-Date
+        $lastPage = $null   # and the page with it
+    }
+    # The weather, for the touchpad's dashboard: only for a city its owner
+    # has set, and read on a thread of its own.
+    if (('NexusVoice.Weather' -as [type]) -and [NexusVoice.Weather]::City) {
+        if ((Get-Date) -ge $weatherAt) {
+            [NexusVoice.Weather]::Refresh()
+            # Nothing yet: again in a minute.
+            $weatherAt = (Get-Date).AddSeconds($(if ([NexusVoice.Weather]::Line) { $WEATHER_EVERY } else { 60 }))
+        }
+        $weather = [NexusVoice.Weather]::Line
+        if ($npDue -or $weather -ne $lastWeather) {
+            $lines.Add($(if ($weather) { ConvertTo-Panel $weather } else { 'Y' }))
+            $lastWeather = $weather
+        }
+    }
+    # The cover: read for a few rounds after a change, as players are slow to
+    # swap it, then now and then. Queued, and sent between the rounds below;
+    # again soon after, for a line that was lost.
+    if (($npDue -or (Get-Date) -lt $coverLook) -and (Update-Cover $title $script:npThumb)) {
+        $coverAgain = [datetime]::MinValue
+    }
+    if ($script:musicReady -and (Get-Date) -ge $coverAgain) {
+        $coverQueue.Clear()
+        foreach ($l in $script:coverLines) { $coverQueue.Enqueue($l) }
+        $coverAgain = (Get-Date).AddSeconds($(if ($coverAgain -eq [datetime]::MinValue) { 15 } else { $COVER_EVERY }))
+    }
+    $page = Get-AppPage
+    if ($page -gt 0 -and $page -ne $lastPage) {
+        $lines.Add("W $page")
+        $lastPage = $page
     }
 
     # Never nothing. The dongle drops the link after a few silent seconds,
@@ -6128,53 +6913,18 @@ try {
     }
 
     # Buddy's lines go in the same write as the rest, so they share a packet.
+    # A touchpad alone has no face: Buddy answers, and remarks on nothing.
     if ($Buddy) {
-        foreach ($l in (Get-BuddyLines $cpu $used @($title, $artist, $playing))) {
+        $heard = @($title.ToUpper(), $artist.ToUpper(), $playing)
+        foreach ($l in (Get-BuddyLines $cpu $used $heard -ChatOnly:(-not ($open.Count -or $ble)))) {
             $lines.Add($l)
         }
         Send-BuddyMirror $lines
     }
 
-    foreach ($name in @($open.Keys)) {
-        # The voice relay's thread writes to this port too; the same lock
-        # keeps its lines and these from interleaving mid-line.
-        $sp = $open[$name]
-        [Threading.Monitor]::Enter($sp)
-        try {
-            foreach ($line in $lines) {
-                try {
-                    $sp.WriteLine($line)
-                    Write-Verbose "$name > $line"
-                } catch {
-                    Write-Warning "$name lost: $(Get-Reason $_)"
-                    try { $sp.Close() } catch {}
-                    $open.Remove($name)
-                    break
-                }
-            }
-        } finally {
-            [Threading.Monitor]::Exit($sp)
-        }
-    }
-    if ($script:relay) { $script:relay.Ports = [IO.Ports.SerialPort[]]@($open.Values) }
+    Send-Lines $lines
 
-    # To Bluetooth as well when both are there. The dongle listens to the
-    # one that matches where its keys are going, and drops the other.
-    if ($ble) {
-        try {
-            Send-BleLines $ble $lines
-            Write-Verbose "bluetooth > $($lines -join ' | ')"
-        } catch {
-            Write-Warning "bluetooth $($ble.Name) lost: $(Get-Reason $_)"
-            Close-BleLink $ble
-            $ble = $null
-            # Look again at the next rescan, not at once: a PC going to
-            # sleep fails every write until it is awake.
-            $nextBle = (Get-Date).AddSeconds($BLE_RESCAN)
-        }
-    }
-
-    if ($open.Count -eq 0 -and -not $ble) {
+    if (-not (Test-AnyLink)) {
         # The dongle went away. Say so once, then wait for it to come back.
         Write-Output 'link lost; waiting for the dongle'
         $script:waiting = $true
@@ -6195,7 +6945,12 @@ try {
         if ($left -le 0) { break }
         $step = if ($ble -and $script:relay -and
                     ([DateTime]::UtcNow - $script:relay.HeardAt).TotalSeconds -lt 5) { 40 } else { 200 }
+        $cover = $coverQueue.Count -and -not $voiceBle -and (Test-AnyLink)
+        if ($cover) { $step = 50 }
         Start-Sleep -Milliseconds ([int][math]::Min($left, $step))
+        if ($cover) {
+            Send-Lines @(for ($i = 0; $i -lt $COVER_LINES -and $coverQueue.Count; $i++) { $coverQueue.Dequeue() })
+        }
     }
   }
 } finally {
@@ -6214,6 +6969,14 @@ try {
     if ($ble) {
         try { Send-BleLines $ble $bye } catch {}
         Close-BleLink $ble
+    }
+    if ($padUsb) {
+        if ($padUse) { try { $padUsb.Send("X`n") } catch {} }
+        $padUsb.Dispose()
+    }
+    if ($padBle) {
+        try { Send-BleLines $padBle @('X') } catch {}
+        Close-BleLink $padBle
     }
     if ($script:chatUdp) { try { $script:chatUdp.Close() } catch {} }
     Write-Output 'stopped'

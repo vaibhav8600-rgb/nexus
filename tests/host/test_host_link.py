@@ -1065,7 +1065,8 @@ def companions():
     noon = datetime.datetime(2026, 9, 13, 13, 32, 5).timestamp()
     ok(nh.clock_lines(noon) == ['T 48725', 'D 20709'],
        'T then D, from the same instant: %s' % nh.clock_lines(noon))
-    ok(nh.fold(u'Sigur Rós') == 'SIGUR RS', 'and it folds like the dongle')
+    ok(nh.fold(u'Sigur Rós') == 'Sigur Rs',
+       'and it sends printable ASCII only, the case kept for a touchpad')
 
     print('\nOnly the host link port - never ZMK Studio\'s')
     # Opening every NEXUS port held Studio's too - Windows gives a port to one
@@ -1111,9 +1112,16 @@ def companions():
        and "if ($studio -eq $false) { return $c.Port }" in ps_pick
        and 'Select-Object -Last 1' not in ps_pick,
        'and takes the port that stays silent, not a guess from the order')
-    ok('else { @(Get-HostLinkPort) }' in ps1
+    ok('(-not $ble -or (Test-NexusUsb)) { @(Get-HostLinkPort) }' in ps1
        and '(Get-NexusPorts).Port }' not in ps1,
-       'and only that port is opened, unless -Port says otherwise')
+       'and only that port is opened, unless -Port says otherwise - and '
+       'while Bluetooth carries the lines, not looked for the slow way')
+    ps_np = ps1.split('function Get-NowPlaying')[1].split('\n}\n')[0]
+    ok(ps_np.index('if (-not $script:npMgr)') < ps_np.index('RequestAsync')
+       and ps1.count('::RequestAsync()') == 1
+       and 'FinalReleaseComObject($s)' in ps_np.split('} finally {')[1],
+       "Windows' media manager is asked for once, and its sessions given "
+       'back every round')
 
     class Quiet:
         def read(self):
@@ -1126,7 +1134,7 @@ def companions():
        'does not go stale while it runs')
     nh.now_playing = lambda: ('So What', 'Miles Davis', True)
     got = nh.batch(state, Quiet())
-    ok(got == ['N SO WHAT', 'A MILES DAVIS', 'P 1'],
+    ok(got == ['N So What', 'A Miles Davis', 'P 1'],
        'title, artist and playing go as N, A and P: %s' % got)
     nh.now_playing = lambda: ('So What', 'Miles Davis', False)
     got = nh.batch(state, Quiet())
@@ -1135,7 +1143,7 @@ def companions():
        'a track that has not changed is not resent every second')
     state['np_at'] -= nh.NP_EVERY
     got = nh.batch(state, Quiet())
-    ok(got[-3:] == ['N SO WHAT', 'A MILES DAVIS', 'P 0'],
+    ok(got[-3:] == ['N So What', 'A Miles Davis', 'P 0'],
        'but it is resent every %d s: the dongle forgets it when the '
        'keyboard switches host, and a one-way link cannot ask again'
        % nh.NP_EVERY)
@@ -1158,7 +1166,7 @@ def companions():
        'and the title and artist separately')
     ok('$lines.Add("P $playing")' in ps
        and "PlaybackStatus -eq 'Playing') { 1 } else { 0 }" in ps
-       and '$np = "$title|$artist|$playing"' in ps,
+       and '$np = "$title|$artist|$script:npAlbum|$playing"' in ps,
        'and P, from the session\'s own playback status, resent when it '
        'changes')
     ok("'X'" in ps, 'says X on the way out')
@@ -1171,6 +1179,63 @@ def companions():
        'and resent every 10 s whether it changed or not, as the Python one '
        'does')
 
+    print('\nThe track and the app\'s page, for a NEXUS Touchpad')
+    split = re.search(r"\$artist -match '([^']+)'", ps_np).group(1)
+    apple = re.match(split, "Neon Coast \u2014 City Lights - Single")
+    ok(apple and apple.groups() == ("Neon Coast", "City Lights - Single")
+       and not re.match(split, "A - B"),
+       "Apple Music's one line is parted into the artist and the album")
+    ok('$lines.Add("Q $script:npAlbum")' in ps
+       and ps.index('$lines.Add("Q ') < ps.index('$lines.Add("P $playing")'),
+       'the album as Q, before P ends the track')
+    ok("$lines.Add('H ' + (ConvertTo-Panel \"$env:COMPUTERNAME\"))" in ps
+       and '$lines.Add((Get-HealthLine))' in ps,
+       'the PC\'s name as H, its time up, disk and network as U')
+    parts = int(re.search(r'#define HOST_COVER_PARTS (\d+)',
+                          read('src', 'host', 'host_touchpad.h')).group(1))
+    ok('new byte[2048 + 8192]' in ps and parts == -(-(2048 + 8192) // 48),
+       'both pictures of the cover: as many lines as the dongle counts')
+    weather = ps.split('# has set, and read on a thread')[1][:400]
+    ok('[NexusVoice.Weather]::City)' in weather
+       and '[NexusVoice.Weather]::Refresh()' in weather
+       and '::Now()' not in weather,
+       'the weather is looked up only for a city the owner set, and never '
+       'on the loop\'s own thread')
+    page = ps.split('function Get-AppPage {')[1].split('\n}\n')[0]
+    ok('$lines.Add("W $page")' in ps and '$lastPage = $null   # and the page' in ps,
+       'the page goes as W, when it changes and with every resend of the '
+       'track')
+    ok('Write-' not in page.replace('Write-Warning "$PAGES_FILE', '')
+       and ps.count('Get-AppPage') == 3,
+       'the app\'s name is used in one function and logged nowhere: only a '
+       'number comes out')
+    ok('$page' not in ps.split('Get-BuddyLines $cpu $used')[1].split(')')[0],
+       'and Buddy is not told')
+    link = read('src', 'host', 'host_link.c')
+    parse = body(link, 'static void parse_line(const char *line)\n{')
+    ok(parse.index('switch (key)')
+       < parse.rindex('if (g_from == NEXUS_BUDDY_PHONE) {')
+       < parse.index('host_touchpad_line(key, val);'),
+       'the dongle passes on only lines it took, and never a phone\'s')
+    ok('host_touchpad_forget();' in body(link, 'static void forget(void)\n{')
+       and 'host_touchpad_quiet();' in body(
+           link, 'static void stale_work_fn(struct k_work *work)\n{'),
+       'a companion that quits, or another host, takes its track with it; '
+       'one that is only quiet gets it back with its next line')
+    ok("case 'O':\n\tcase 'I':\n\tcase 'J':\n\tcase 'Q':\n\tcase 'G':"
+       "\n\tcase 'Y':\n\tcase 'H':\n\tcase 'U':" in parse,
+       'the place in the track, the volume, the cover, the album, the free '
+       'memory, the weather and how the PC is are for the touchpad alone')
+    ring = int(re.search(r'#define HOST_RING_SIZE (\d+)',
+                         read('src', 'host', 'host_priv.h')).group(1))
+    at_once = int(re.search(r'^\$COVER_LINES = (\d+)', ps, re.M).group(1))
+    ok(at_once * 71 * 2 <= ring,
+       'the cover comes %d lines at a time: twice that fits the ring'
+       % at_once)
+    ok('$lines.Add("O $pos $len $vol")' in ps
+       and '"J " + s +' in ps and '"I {0:X4}' in ps,
+       'and the companion sends all three')
+
     print('\nThe Windows companion over Bluetooth')
     ble_c = read('src', 'host', 'host_link_ble.c')
     for name, const in (('service', 'BLE_SERVICE'), ('characteristic', 'BLE_RX')):
@@ -1178,6 +1243,22 @@ def companions():
         parts = guid.split('-')
         enc = '0x%s, 0x%s, 0x%s, 0x%s, 0x%sULL' % tuple(parts)
         ok(enc in ble_c, 'the %s UUID is the firmware\'s: %s' % (name, guid))
+    # A touchpad without a dongle: nexus-touchpad's ble_direct.c has these two.
+    ok("$PAD_SERVICE = [guid]'438c3e23-d558-48e9-b52f-12f300a5c396'" in ps
+       and "$PAD_RX = [guid]'cefe3bba-4361-425e-932e-6637fb5069f7'" in ps
+       and 'Find-BleLink $PAD_SERVICE $PAD_RX' in ps,
+       'a touchpad of its own has a Bluetooth service of its own: never '
+       'taken for the dongle')
+    lines = re.search(r"\$PAD_LINES = '([^']+)'", ps).group(1)
+    ok(all(re.match(lines, x) for x in ('T 1', 'X', 'Y', 'J 00AA', 'I 0000 0000 0000'))
+       and not any(re.match(lines, x) for x in ('E happy', 'S Hi', 'V 3', 'L 1', 'B 1'))
+       and '-cmatch $PAD_LINES' in ps,
+       "and gets every line but Buddy's")
+    ok('VID_1D50&PID_615F' in ps and 'caps[1] == 0xFF4E' in ps
+       and "PID_615F" not in ps.split('function Get-NexusPorts')[1].split('\n}\n')[0],
+       'over USB it is a HID device: the shortcut editor keeps the serial port')
+    ok('if ($padUse -and -not $was) {\n                    $fresh = $true' in ps,
+       'told everything when its keys begin to come here, and nothing before')
     ok("[ValidateSet('Auto', 'Usb', 'Ble')]" in ps
        and "[string]$Transport = 'Auto'" in ps,
        '-Transport Auto, Usb or Ble; Auto unless told otherwise')
@@ -1193,7 +1274,7 @@ def companions():
     find = ps.split('function Find-BleLink')[1].split('\n}\n')[0]
     ok("Get-BleCharacteristic $dev 'Cached'" in find
        and find.index("'Cached'") < find.index("'Uncached'")
-       and '$script:bleAsked[$d.Id] = $true' in find,
+       and '$script:bleAsked["$service $($d.Id)"] = $true' in find,
        'the dongle is looked for in what Windows remembers first - no radio '
        '- and each device asked over the air once a run')
     ok('GetDeviceSelectorFromConnectionStatus' in ps
@@ -1206,8 +1287,8 @@ def companions():
        and '(Get-Date) -ge $nextBle' in loop and '$BLE_RESCAN = 10 ' in ps,
        'and looks again every 10 s when it is not there, not every round')
     lost = loop.split('Send-BleLines $ble $lines')[1].split('if ($open.Count')[0]
-    ok('Close-BleLink $ble' in lost and '$ble = $null' in lost
-       and '$nextBle =' in lost,
+    ok('Close-BleLink $ble' in lost and '$script:ble = $null' in lost
+       and '$script:nextBle =' in lost,
        'a failed write drops the link and waits for the next look')
     getc = ps.split('function Get-BleCharacteristic')[1].split('\n}\n')[0]
     ok("-eq 'AccessDenied') { $script:bleBusy = $true }" in getc
@@ -1421,7 +1502,9 @@ def without_host_link():
             rel = os.path.relpath(os.path.join(dirpath, name), ROOT)
             rel = rel.replace(os.sep, '/')
             host_only = ('src/host/host_link.c', 'src/host/host_link_usb.c',
-                         'src/host/host_link_ble.c', 'src/ui/host_screen.c')
+                         'src/host/host_link_ble.c', 'src/ui/host_screen.c',
+                         # built only with an option that depends on it
+                         'src/host/host_touchpad.c')
             if not name.endswith('.c') or rel in host_only:
                 continue
             stack = []           # per open #if: does it select the host link?

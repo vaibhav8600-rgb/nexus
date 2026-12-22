@@ -265,6 +265,97 @@ nice!nano dongle with both transports and Remote Input built in).
 - [ ] nRF Connect, from the active host: `C 4` and `2\n` as two writes shows
       CPU 42.
 
+## NEXUS Touchpad
+
+With a [NEXUS Touchpad](https://github.com/vaibhav8600-rgb/nexus-touchpad) as
+the third split peripheral, the dongle passes four things on to it
+(`CONFIG_NEXUS_HOST_TOUCHPAD`, on by itself once
+`CONFIG_ZMK_SPLIT_BLE_CENTRAL_PERIPHERALS` is 3):
+
+- **The track**, title and artist, at the top of its shortcut pages. Grey
+  while paused.
+- **Its music screen**: where the track is and how long, the volume, the time,
+  the album, and the track's cover with two colours picked from it. Windows
+  only: with the Python companion the screen shows title and artist in its
+  own colours.
+- **Its dashboard**: the time and date, CPU load, memory used and free, the
+  PC's name, how long it has been on, how full its disk is, its network's
+  traffic, where the dongle's keys go, the track, and the weather. All but the
+  time, the two loads and the track's title and artist are the Windows
+  companion's; the weather only once you name a place (below).
+- **The page for the app in front.** Switch to VS Code and an open shortcut
+  pad turns to Developer; switch to Spotify and it turns to Media. It turns
+  once, when the app changes, so you can still swipe to another page. It
+  never opens the pad by itself, and leaves the jog dial, the game pad and
+  the TV remote alone. Windows only: the Python companion sends the track,
+  not the app.
+
+Which app goes with which page is in `%LOCALAPPDATA%\NEXUS\pages.json`, made
+the first time the installed companion runs:
+
+```json
+{ "follow": true, "other": 1, "apps": { "Code": 4, "Spotify": 2 } }
+```
+
+A number is a page, counted from 1; `0` means stay on the page shown. `other`
+is every app not listed, and `"follow": false` turns it off. File Explorer is
+`0` as made, because the taskbar and Alt+Tab are the same program: every
+switch would turn the page twice. Names are the
+program's, as Task Manager's Details tab has them, without `.exe`. A saved
+change counts at once.
+
+For the weather, put a city in `%LOCALAPPDATA%\NEXUS\gemini.json` and start
+the companion again. No Gemini key is needed for it:
+
+```json
+{ "city": "London" }
+```
+
+The PC then asks [Open-Meteo](https://open-meteo.com) every half hour, with
+that city and nothing else. Without a city it never asks for the dashboard,
+and Windows' own location is not used for it. A reading older than two hours
+is taken away rather than shown.
+
+Only the page's number leaves the companion. The app's name is not sent, not
+logged, and never told to Buddy.
+
+It reaches the touchpad as presses of a behavior of its own, which ZMK
+already carries to a peripheral: eight characters a message, a few messages
+when something changes and again every ten seconds, so a touchpad that was
+asleep catches up. The load goes every three seconds, six messages, and
+waits while a cover is on its way.
+
+The PC's name goes to the dongle and the touchpad and nowhere else. The disk
+is the one Windows is on. The network is what came and went over whatever has
+a way out, as a rate; no address or connection is looked at.
+
+The cover is made small on the PC twice, 64 x 64 pixels in 2 KB and 128 x 128
+in 8, and kept in the dongle's memory until the next one. The touchpad asks
+for it, and it goes 8 bytes a message: the small one is there in some 2
+seconds, the sharp one takes its place some 7 later, and neither moves while
+the pointer does. What is lost is asked for again. The picture goes to the
+dongle and nowhere else, and is never written to disk.
+
+### A touchpad without the dongle
+
+A touchpad connected to the PC itself, by USB or as one of its own Bluetooth
+profiles, gets the same lines straight from the Windows companion, all but
+Buddy's (`E`, `S`, `V`, `L`, `B`). The companion looks for it every few seconds
+and feeds it beside the dongle, or alone:
+
+- **USB** (1D50:615F): a HID collection of its own, usage page `0xFF4E`. Output
+  report 4 carries 63 bytes of text, NULs to the end, lines cut anywhere;
+  feature report 4 is `1` while the touchpad's keys go to this PC, and nothing
+  is sent while they do not. Its serial port is the shortcut editor's and is
+  never opened.
+- **Bluetooth**: a service like the dongle's under its own UUIDs,
+  `438c3e23-d558-48e9-b52f-12f300a5c396` with characteristic
+  `cefe3bba-4361-425e-932e-6637fb5069f7`: writes without response, encrypted,
+  only from the computer the touchpad is connected to.
+
+Five seconds without a line and the touchpad takes the companion for gone. A
+TV or a phone has no companion: there the touchpad shows what it knows itself.
+
 ## The protocol
 
 Lines of text, `\n` terminated, at any rate you like. One letter, a space, a
@@ -279,7 +370,16 @@ firmware without breaking it.
 | `M 62` | Memory used, 0-100. Drawn as `RAM`. |
 | `N So What` | The track title. Empty clears it. Truncated at 39 characters. |
 | `A Miles Davis` | Its artist, the same way. |
+| `Q Kind of Blue` | Its album, the same way, sent before `P`. For a NEXUS Touchpad, as `G` and `Y` are. |
+| `G 66` | Memory free, in tenths of a GB. |
+| `Y 27 31 19 2 London` | The weather: the temperature, the day's high and low in degrees C, the sky (`1` clear, `2` partly cloudy, `3` cloud, `4` fog, `5` rain, `6` snow, `7` storm; 8 more at night), and the place, 15 characters at most. `Y` alone: none. |
+| `H STUDIO-PC` | The computer's name, 15 characters at most. For a NEXUS Touchpad, as `U` is. |
+| `U 744 48 2` | How the computer is: minutes since it started, how full its disk is, 0-100, and its network's traffic, both ways, in tenths of a KB/s. `0`, `255` and `16777215` are not known. |
 | `P 1` | Playing (`1`) or paused (`0`). The level bars move only while it plays. Never sent means playing. |
+| `W 4` | The shortcut page that fits the app in front, for a [NEXUS Touchpad](#nexus-touchpad), 1 to 9. `0` means none. |
+| `O 84 232 55` | Where the track is and how long, in seconds, and the PC's volume, 0-100. A length of `0`, or a volume of `255`, is not known. For a NEXUS Touchpad, as `I` and `J` are. |
+| `I 12AB FD0C B326` | The track's cover: its number, any but `0000`, then two colours from it as RGB565, one for the controls and one for behind them. All zeros: no cover. |
+| `J 00...` | A piece of that cover, after its `I`: which one, `00` to `D5`, then 48 bytes as base64, then the sum of the characters so far, in two hex digits. The pieces make 10,240 bytes of BC1, zeros after: 64 x 64 pixels, then 128 x 128. The first 43 alone are a cover too. Leave 50 ms after every three. |
 | `X` | The companion is quitting. Load and track read unknown again immediately; the clock and date keep counting. |
 
 With `CONFIG_NEXUS_BUDDY` five more letters drive [Buddy's face](buddy.md).

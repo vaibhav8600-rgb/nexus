@@ -236,9 +236,9 @@ def parse_now_playing(text, has_status):
 
 
 def fold(text):
-    """What the panel's font can draw: ASCII 32..90, upper case. The dongle
-    folds too; doing it here keeps the wire to what can be drawn."""
-    return ''.join(c for c in text.upper() if 32 <= ord(c) <= 90)[:TEXT_MAX]
+    """Printable ASCII, cut to length. The dongle's own font has capitals
+    only and it folds to them itself; a NEXUS Touchpad shows both cases."""
+    return ''.join(c for c in text if 32 <= ord(c) <= 126)[:TEXT_MAX]
 
 
 # ---- the protocol ------------------------------------------------------------
@@ -270,7 +270,7 @@ def batch(state, load):
 
     title, artist, playing = now_playing()
     np = (fold(title), fold(artist), playing)
-    state['np_now'] = np
+    state['np_now'] = (np[0].upper(), np[1].upper(), playing)   # Buddy's
     # When it changes, and every NP_EVERY seconds whether it has or not. The
     # link is one way: when the keyboard is switched to another host and
     # back the dongle forgets the track, and nothing can ask for it again.

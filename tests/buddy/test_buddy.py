@@ -746,7 +746,7 @@ def voice():
     # With the dongle away, a chat is still answered - the window's face
     # shows it - but Buddy makes no remarks to an empty room.
     loop = ps.split("Write-Output 'NEXUS companion running.")[1]
-    waiting = loop.split('if ($open.Count -eq 0 -and -not $ble) {', 1)[1].split('continue', 1)[0]
+    waiting = loop.split('if (-not (Test-AnyLink)) {', 1)[1].split('continue', 1)[0]
     ok("Get-BuddyLines $null $null @('', '', 0) -ChatOnly" in waiting and
        'Send-BuddyMirror' in waiting,
        'with no dongle the companion still answers chat, into the window')
@@ -826,6 +826,10 @@ def voice():
             "  [NexusVoice.Snap]::Brightness($j) -ge 0.06",
             "}",
             "$shade -join ','",
+            # The touchpad's pictures for the weather, by day and by night.
+            "(@(0, 2, 3, 45, 63, 73, 81, 86, 96) | ForEach-Object {",
+            "  [NexusVoice.Weather]::Icon($_, $true) }) + "
+            "[NexusVoice.Weather]::Icon(0, $false) -join ','",
         ]))
     err = ''
     try:
@@ -835,7 +839,7 @@ def voice():
         out, err = r.stdout.strip().splitlines(), r.stderr.strip()[:300]
     except (OSError, subprocess.TimeoutExpired) as e:
         out = ['error: %s' % e]
-    out += [''] * 8
+    out += [''] * 9
     ok(out[3] == 'clear,partly cloudy,rain,thunderstorms',
        'the weather codes read as words (%s)' % out[3])
     ok(out[4] == '1,1,2,1,1,True',
@@ -844,6 +848,8 @@ def voice():
        'look only follows an ask to look (%s)' % out[5])
     ok(out[6] == 'True', 'the media keys include play/pause (%s)' % out[6])
     ok(out[7] == 'False,True,True', 'a black picture is told from a lit one (%s)' % out[7])
+    ok(out[8] == '1,2,3,4,5,6,5,6,7,9',
+       'and the weather\'s pictures for the touchpad (%s)' % out[8])
     ok(out[0] == '0 1 4',
        'the mouth: silence closed, a quiet sine at 1, a loud one wide open (%s %s)'
        % (out[0], err))

@@ -168,6 +168,18 @@ config NEXUS_HOST_LINK_BLE
 	  first time, a host may need NEXUS removed and paired again before it
 	  sees the new service. docs/host-link.md has the details.
 
+config NEXUS_HOST_TOUCHPAD
+	bool "Pass the track and the app's page on to a NEXUS Touchpad"
+	default y
+	depends on NEXUS_HOST_LINK && ZMK_SPLIT_BLE && ZMK_SPLIT_ROLE_CENTRAL
+	depends on ZMK_SPLIT_BLE_CENTRAL_PERIPHERALS > 2
+	help
+	  With a third split peripheral, a NEXUS Touchpad: its shortcut pad
+	  shows the track the companion reports, and turns to the page the
+	  companion says fits the app in front (docs/host-link.md). A few
+	  short writes on the split link when either changes, and every ten
+	  seconds.
+
 config NEXUS_HOST_CLOCK_24H
 	bool "Show the host clock as 24 hour"
 	default n
