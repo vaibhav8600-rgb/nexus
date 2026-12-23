@@ -1223,9 +1223,19 @@ def companions():
        'a companion that quits, or another host, takes its track with it; '
        'one that is only quiet gets it back with its next line')
     ok("case 'O':\n\tcase 'I':\n\tcase 'J':\n\tcase 'Z':\n\tcase 'Q':\n\tcase 'G':"
-       "\n\tcase 'Y':\n\tcase 'H':\n\tcase 'U':" in parse,
-       'the place in the track, the volume, the cover, the album, the free '
-       'memory, the weather and how the PC is are for the touchpad alone')
+       "\n\tcase 'Y':\n\tcase 'H':\n\tcase 'U':\n\tcase 'R':" in parse,
+       'the place in the track, the volume, the cover, the album, the memory, '
+       'shuffle and repeat, the weather and how the PC is are for the '
+       'touchpad alone')
+    ok("New-Object NexusVoice.HotKey($TALK_MODS, $k[1])" in ps
+       and re.search(r"\$SHUFFLE_VK = 0x86\b", ps)
+       and re.search(r"\$REPEAT_VK = 0x87\b", ps),
+       'shuffle and repeat are asked for with Ctrl+Alt+Shift+F23 and F24, as '
+       'the touchpad sends them')
+    ok('$lines.Add("R $all $script:npModes")' in ps
+       and 'if ($script:modeKeys.shuffle -and $i.Controls.IsShuffleEnabled)' in ps
+       and 'if ($script:modeKeys.repeat -and $i.Controls.IsRepeatEnabled)' in ps,
+       'and said to be there, as R, only where those keys are heard')
     ring = int(re.search(r'#define HOST_RING_SIZE (\d+)',
                          read('src', 'host', 'host_priv.h')).group(1))
     at_once = int(re.search(r'^\$COVER_LINES = (\d+)', ps, re.M).group(1))
@@ -1250,7 +1260,7 @@ def companions():
        'a touchpad of its own has a Bluetooth service of its own: never '
        'taken for the dongle')
     lines = re.search(r"\$PAD_LINES = '([^']+)'", ps).group(1)
-    ok(all(re.match(lines, x) for x in ('T 1', 'X', 'Y', 'J 00AA', 'I 0000 0000 0000'))
+    ok(all(re.match(lines, x) for x in ('T 1', 'X', 'Y', 'R 157 7', 'J 00AA', 'I 0000 0000 0000'))
        and not any(re.match(lines, x) for x in ('E happy', 'S Hi', 'V 3', 'L 1', 'B 1'))
        and '-cmatch $PAD_LINES' in ps,
        "and gets every line but Buddy's")
