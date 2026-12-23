@@ -48,6 +48,10 @@ static uint16_t g_block = HOST_COVER_BLOCKS; /* the next one to go */
 static atomic_t g_asked;      /* what the touchpad asked for; 0: nothing */
 static atomic_t g_moved;      /* when the pointer last moved, k_uptime_get_32() */
 
+static atomic_t g_wave_on;    /* the touchpad draws the music's levels */
+static uint32_t g_wave;       /* the newest */
+static bool g_wave_due;       /* and they have not gone yet */
+
 static void send_work_fn(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(g_send, send_work_fn);
 
@@ -83,12 +87,28 @@ static void send(const struct host_pad_msg *m, const char *to, bool press,
 	k_work_reschedule_for_queue(nexus_workq(), &g_send, K_MSEC(gap_ms));
 }
 
+static bool moving(void)
+{
+	return k_uptime_get_32() - (uint32_t)atomic_get(&g_moved) <
+	       COVER_HOLD_MS;
+}
+
 static void send_work_fn(struct k_work *work)
 {
 	ARG_UNUSED(work);
 
 	struct host_pad now = g_pad;
 	struct host_pad_msg m;
+
+	/* Between whatever else is on its way: late, they are worthless. */
+	if (g_wave_due) {
+		g_wave_due = false;
+		if (!moving()) {
+			m = (struct host_pad_msg){ 0x26, g_wave, 0 };
+			send(&m, "tp_host", true, COVER_GAP_MS);
+			return;
+		}
+	}
 
 	now.pos = pos_now();
 	now.clock = nexus_host_clock();
@@ -109,7 +129,7 @@ static void send_work_fn(struct k_work *work)
 	if (g_block >= here()) {
 		return;
 	}
-	if (k_uptime_get_32() - (uint32_t)atomic_get(&g_moved) < COVER_HOLD_MS) {
+	if (moving()) {
 		k_work_reschedule_for_queue(nexus_workq(), &g_send,
 					    K_MSEC(COVER_HOLD_MS / 3));
 		return;
@@ -152,6 +172,8 @@ static void on_input(struct input_event *evt, void *user_data)
 	} else if (evt->type == INPUT_EV_MSC && evt->code == HOST_PAD_ASK) {
 		atomic_set(&g_asked, (atomic_val_t)evt->value);
 		k_work_submit_to_queue(nexus_workq(), &g_asked_work);
+	} else if (evt->type == INPUT_EV_MSC && evt->code == HOST_PAD_WAVE) {
+		atomic_set(&g_wave_on, evt->value);
 	}
 }
 
@@ -259,6 +281,15 @@ void host_touchpad_line(char key, const char *val)
 		if (g_block < here()) { /* it was waiting for more */
 			k_work_schedule_for_queue(nexus_workq(), &g_send,
 						  K_MSEC(COVER_GAP_MS));
+		}
+		break;
+	case 'Z':
+		if (atomic_get(&g_wave_on) && host_pad_wave(val) >= 0) {
+			g_wave = (uint32_t)host_pad_wave(val);
+			g_wave_due = true;
+			/* Not sooner than the gap after the last message. */
+			k_work_schedule_for_queue(nexus_workq(), &g_send,
+						  K_NO_WAIT);
 		}
 		break;
 	case 'W':

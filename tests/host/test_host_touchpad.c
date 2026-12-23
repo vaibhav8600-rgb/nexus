@@ -295,6 +295,12 @@ int main(void)
 	}
 	CHECK(round_trip(&h) == 25);
 
+	/* The music's levels, low byte first; anything else is not them. */
+	CHECK(host_pad_wave("0180FF") == 0xFF8001);
+	CHECK(host_pad_wave("FFFFFF") == 0xFFFFFF && !host_pad_wave("000000"));
+	CHECK(host_pad_wave("") < 0 && host_pad_wave("0180F") < 0 &&
+	      host_pad_wave("0180FF0") < 0 && host_pad_wave("0180fG") < 0);
+
 	/* The numbers alone. */
 	uint8_t at = HOST_PAD_NUMBERS;
 	struct host_pad_msg m;
