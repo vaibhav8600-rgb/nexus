@@ -54,16 +54,13 @@ enum nexus_backlight_mode nexus_display_backlight_mode(void)
 	return g_mode;
 }
 
-int nexus_display_backlight_set(uint8_t percent)
+/* The light itself. g_level stays what the user asked for, so blanking the
+ * display neither forgets it nor lets a SAVE in the dark store 0. */
+static int light(uint8_t percent)
 {
-	if (percent > 100) {
-		percent = 100;
-	}
-	g_level = percent;
-
 #if HAVE_PWM
 	uint32_t period = bl_pwm.period;
-	uint32_t pulse = (uint32_t)((uint64_t)period * MIN(percent, 100U) / 100U);
+	uint32_t pulse = (uint32_t)((uint64_t)period * percent / 100U);
 
 	g_mode = percent ? NEXUS_BACKLIGHT_ON : NEXUS_BACKLIGHT_OFF;
 	return pwm_set_pulse_dt(&bl_pwm, pulse);
@@ -74,6 +71,12 @@ int nexus_display_backlight_set(uint8_t percent)
 	ARG_UNUSED(percent);
 	return -ENODEV;
 #endif
+}
+
+int nexus_display_backlight_set(uint8_t percent)
+{
+	g_level = MIN(percent, 100U);
+	return light(g_level);
 }
 
 int nexus_display_sleep(bool sleep)
@@ -89,7 +92,8 @@ int nexus_display_sleep(bool sleep)
 	int ret = sleep ? display_blanking_on(disp) : display_blanking_off(disp);
 
 	if (g_mode != NEXUS_BACKLIGHT_FIXED) {
-		nexus_display_backlight_set(sleep ? 0 : 100);
+		/* Never woken into the dark, even with the light set off. */
+		light(sleep ? 0 : g_level ? g_level : 100);
 	}
 
 	return ret;

@@ -74,10 +74,16 @@ def main():
        'and cannot be blanked by any other path either')
 
     print('\nWhat blanking does on each wiring')
-    ok('NEXUS_BACKLIGHT_FIXED' in dim and 'nexus_display_sleep(dim)' in dim,
+    ok('nexus_display_sleep(dim)' in dim,
        'strapped backlight: the panel is blanked')
-    ok('nexus_display_backlight_set(dim ? 0 : 100)' in dim,
-       'switchable backlight: the light goes off instead')
+    hal = read('src', 'hal', 'nexus_backlight.c')
+    sleep = hal.split('int nexus_display_sleep')[1].split('\n}\n')[0]
+    ok('light(sleep ? 0 : g_level ? g_level : 100)' in sleep,
+       'switchable backlight: the light goes off too, and comes back at the '
+       'level the user chose')
+    light = hal.split('static int light')[1].split('\n}\n')[0]
+    ok('g_level' not in light and 'nexus_display_backlight_set' not in dim + sleep,
+       'blanking never touches that level, so SAVE in the dark stores it right')
     ok('g_dimmed == dim' in dim,
        'and the transition runs once, not once per tick down the SPI bus')
     ok('nexus_screen_invalidate();' in dim,

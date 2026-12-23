@@ -244,9 +244,9 @@ bool nexus_screen_dimmed(void)
  * Take the display down, or bring it back.
  *
  * Two hardware cases, and the second is the one the supplied wiring has. With
- * a dimmable or switchable backlight, turning the light off is the cheapest
- * possible blank and the panel keeps its image. With the backlight strapped
- * to VCC there is no light to turn off, so the panel is blanked instead: the
+ * a dimmable or switchable backlight the light goes off with the panel, and
+ * comes back at the user's own level. With the backlight strapped to VCC
+ * there is no light to turn off, so only the panel is blanked: the
  * UI goes away and the backlight stays lit, which is a dark screen rather
  * than an off one. That is the ceiling of what firmware can do on that
  * wiring, and it is worth naming rather than looking like a half-done job.
@@ -258,11 +258,7 @@ static void set_dimmed(bool dim)
 	}
 	g_dimmed = dim;
 
-	if (nexus_display_backlight_mode() == NEXUS_BACKLIGHT_FIXED) {
-		nexus_display_sleep(dim);
-	} else {
-		nexus_display_backlight_set(dim ? 0 : 100);
-	}
+	nexus_display_sleep(dim);
 
 	if (!dim) {
 		/* The panel keeps its memory across a blank, but a repaint
