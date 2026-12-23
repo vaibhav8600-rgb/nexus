@@ -37,6 +37,11 @@
  *                        known). param2: its network's traffic in tenths of
  *                        a KB/s, 24 bits (all ones: not known), and how full
  *                        its disk is, 0-100 (255: not known).
+ *     position 0x26:     how loud the music is right now, 0-255: param1's
+ *                        bytes are low, middle and high. By itself, some
+ *                        twenty times a second, and only while the touchpad
+ *                        draws it: it says so with an input event of code
+ *                        HOST_PAD_WAVE, value 1, and 0 when it stops.
  *     position 0x20:     that was all of it. param1's first byte: bit 0 a
  *                        companion is linked, bit 1 playing. Its second:
  *                        the page, from 1, or 0 for none.
@@ -62,6 +67,7 @@
 #define HOST_PAD_PLACE 16
 
 #define HOST_PAD_ASK 0x4e58
+#define HOST_PAD_WAVE 0x4e59
 
 /* The first message after the texts: from here on, what changes by itself. */
 #define HOST_PAD_NUMBERS 0x21
@@ -316,6 +322,14 @@ static inline int32_t host_pad_hex(const char *s, int n)
 		}
 	}
 	return v;
+}
+
+/* "Z <low, middle, high, 2 hex digits each>" as message 0x26 has them, or -1. */
+static inline int32_t host_pad_wave(const char *val)
+{
+	int32_t v = strlen(val) == 6 ? host_pad_hex(val, 6) : -1;
+
+	return v < 0 ? v : v >> 16 | (v & 0xFF00) | (v & 0xFF) << 16;
 }
 
 /* "O <seconds in> <length> <volume>". False, and nothing taken, if it is

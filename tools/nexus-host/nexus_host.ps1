@@ -83,7 +83,7 @@ $BLE_RX = [guid]'40064c5a-dc78-4b9e-b148-9e13bcbd7708'
 # same lines: over Bluetooth in a service like it, over USB in HID reports.
 $PAD_SERVICE = [guid]'438c3e23-d558-48e9-b52f-12f300a5c396'
 $PAD_RX = [guid]'cefe3bba-4361-425e-932e-6637fb5069f7'
-$PAD_LINES = '^[TDCMGUONAQHPYIJWX]( |$)'   # all but Buddy's: it has no face to move
+$PAD_LINES = '^[TDCMGUONAQHPYIJWXZ]( |$)'   # all but Buddy's: it has no face to move
 $BLE_CHUNK = 20         # what every Bluetooth link carries in one write
 $BLE_RESCAN = 10        # seconds between looks for the dongle over Bluetooth
 
@@ -698,8 +698,9 @@ public sealed class Pad : IDisposable {
         return b[1] == 1;
     }
 
+    // Whole lines, all of them before another thread's.
     public void Send(string text) {
-        for (int at = 0; at < text.Length; at += TEXT) {
+        lock (this) for (int at = 0; at < text.Length; at += TEXT) {
             var b = new byte[TEXT + 1];
             b[0] = ID;
             for (int i = 0; i < TEXT && at + i < text.Length; i++) b[i + 1] = (byte)(text[at + i] & 127);
@@ -863,8 +864,10 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
+using System.IO.Ports;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 
 namespace Nexus {
 [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class DeviceEnumerator { }
@@ -876,6 +879,8 @@ interface IDeviceEnumerator {
 [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IDevice {
     [PreserveSig] int Activate(ref Guid id, int context, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object made);
+    [PreserveSig] int OpenPropertyStore(int access, out IntPtr store);
+    [PreserveSig] int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
 }
 [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IEndpointVolume {
@@ -1063,9 +1068,183 @@ public static class Music {
         hue = Pack(Hsv(at, 0.3 + 0.42 * s, 0.72));
     }
 }
+
+[ComImport, Guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioClient {
+    [PreserveSig] int Initialize(int mode, int flags, long buffer, long period, IntPtr format, IntPtr session);
+    [PreserveSig] int GetBufferSize(out uint n);
+    [PreserveSig] int GetStreamLatency(out long t);
+    [PreserveSig] int GetCurrentPadding(out uint n);
+    [PreserveSig] int IsFormatSupported(int mode, IntPtr format, IntPtr closest);
+    [PreserveSig] int GetMixFormat(out IntPtr format);
+    [PreserveSig] int GetDevicePeriod(out long usual, out long least);
+    [PreserveSig] int Start();
+    [PreserveSig] int Stop();
+    [PreserveSig] int Reset();
+    [PreserveSig] int SetEventHandle(IntPtr h);
+    [PreserveSig] int GetService(ref Guid id, [MarshalAs(UnmanagedType.IUnknown)] out object made);
+}
+[ComImport, Guid("C8ADBD64-E71E-48A0-A4DE-185C395CD317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioCaptureClient {
+    [PreserveSig] int GetBuffer(out IntPtr data, out uint frames, out uint flags, IntPtr at, IntPtr clock);
+    [PreserveSig] int ReleaseBuffer(uint frames);
+    [PreserveSig] int GetNextPacketSize(out uint frames);
+}
+
+
+// How loud sound is, low, middle and high, each against its own loudest of
+// late: a quiet song moves the wave as a loud one does.
+public sealed class Meter {
+    static readonly double[] Least = { 0.004, 0.003, 0.0015 }; // under these it is as good as silent
+    readonly double[] k = { 150, 150, 400, 400, 2500, 4000, 4000 }; // Hz, then how far each step goes
+    readonly double[] at = new double[7], sum = new double[3], top = new double[3];
+    int n;
+
+    public Meter(int rate) {
+        for (int i = 0; i < k.Length; i++) k[i] = 1 - Math.Exp(-2 * Math.PI * k[i] / rate);
+    }
+
+    double Under(int i, double v) { return at[i] += k[i] * (v - at[i]); }
+    double Over(int i, double v) { return v - Under(i, v); }
+
+    public void Feed(float[] x, int frames, int channels) {
+        for (int i = 0; i < frames; i++) {
+            double v = x[i * channels];
+            if (channels > 1) v = (v + x[i * channels + 1]) / 2;
+            if (!(Math.Abs(v) < 16)) v = 0; // not a number: the filters would keep it
+            double low = Under(1, Under(0, v)), mid = Under(4, Over(3, Over(2, v))), high = Over(6, Over(5, v));
+            sum[0] += low * low; sum[1] += mid * mid; sum[2] += high * high;
+        }
+        n += frames;
+    }
+
+    // The line for what came since the last one: "Z", then 00 to FF each.
+    public string Line() {
+        var s = new StringBuilder("Z ");
+        for (int i = 0; i < 3; i++) {
+            double v = n > 0 ? Math.Sqrt(sum[i] / n) : 0;
+            top[i] = Math.Max(v, Math.Max(Least[i], top[i] * 0.996)); // half in 8 s
+            s.Append(((int)(255 * Math.Pow(v / top[i], 1.5))).ToString("X2"));
+            sum[i] = 0;
+        }
+        n = 0;
+        return s.ToString();
+    }
+}
+
+// Listens to what the PC is playing while On, on a thread of its own, and
+// says how loud it is about twenty times a second. The sound itself goes
+// nowhere: three numbers are kept of it.
+public sealed class Listener {
+    public volatile bool On;
+    public volatile SerialPort[] Ports = new SerialPort[0]; // as VoiceRelay's
+    public volatile Action<string> Pad;                     // a touchpad on USB
+    string last;                                            // for Bluetooth, see Take
+    string was;
+    DateTime wasAt;
+    volatile bool done;
+    readonly Thread thread;
+
+    public Listener() {
+        thread = new Thread(Run) { IsBackground = true };
+        thread.Start();
+    }
+
+    // The newest line, once: Bluetooth is written by the companion's thread.
+    public string Take() { return Interlocked.Exchange(ref last, null); }
+
+    public void Close() { done = true; thread.Join(1000); }
+
+    void Run() {
+        while (!done) {
+            bool ok = true;
+            if (On) {
+                try { ok = Listen(); } catch { ok = false; }
+                Say("Z 000000");
+            }
+            Thread.Sleep(ok ? 100 : 1000);
+        }
+    }
+
+    // Silence is said once a second, for whoever wonders if we are there.
+    void Say(string line) {
+        if (line == was && line == "Z 000000" && (DateTime.UtcNow - wasAt).TotalSeconds < 1) return;
+        was = line;
+        wasAt = DateTime.UtcNow;
+        Interlocked.Exchange(ref last, line);
+        foreach (SerialPort p in Ports)
+            lock (p) { try { if (p.IsOpen) p.WriteLine(line); } catch { } }
+        Action<string> pad = Pad;
+        if (pad != null) try { pad(line + "\n"); } catch { }
+    }
+
+    static IDevice Speakers(object all, out string id) {
+        IDevice dev;
+        id = null;
+        if (((IDeviceEnumerator)all).GetDefaultAudioEndpoint(0, 1, out dev) != 0) return null;
+        dev.GetId(out id);
+        return dev;
+    }
+
+    // Until On is off, or the sound goes elsewhere. False: it can't be heard.
+    bool Listen() {
+        object all = null, made = null, got = null;
+        IDevice dev = null;
+        IntPtr f = IntPtr.Zero;
+        try {
+            string id, now;
+            all = new DeviceEnumerator();
+            dev = Speakers(all, out id);
+            Guid g = typeof(IAudioClient).GUID;
+            if (dev == null || dev.Activate(ref g, 23, IntPtr.Zero, out made) != 0) return false;
+            var client = (IAudioClient)made;
+            if (client.GetMixFormat(out f) != 0) return false;
+            // WAVEFORMATEX, or EXTENSIBLE with its kind at 24: floats, as Windows mixes.
+            int kind = Marshal.ReadInt16(f) & 0xFFFF, channels = Marshal.ReadInt16(f, 2);
+            if (kind == 0xFFFE) kind = Marshal.ReadInt32(f, 24);
+            if (kind != 3 || Marshal.ReadInt16(f, 14) != 32 || channels < 1) return false;
+            var meter = new Meter(Marshal.ReadInt32(f, 4));
+            // Shared, of what is played (loopback), 0.2 s of room.
+            if (client.Initialize(0, 0x20000, 2000000, 0, f, IntPtr.Zero) != 0) return false;
+            g = typeof(IAudioCaptureClient).GUID;
+            if (client.GetService(ref g, out got) != 0 || client.Start() != 0) return false;
+            var sound = (IAudioCaptureClient)got;
+            var x = new float[0];
+            for (int round = 1; On && !done; round++) {
+                Thread.Sleep(45);
+                uint n;
+                int hr;
+                while ((hr = sound.GetNextPacketSize(out n)) == 0 && n > 0) {
+                    IntPtr data;
+                    uint flags;
+                    if (sound.GetBuffer(out data, out n, out flags, IntPtr.Zero, IntPtr.Zero) != 0) return false;
+                    int len = (int)n * channels;
+                    if (x.Length < len) x = new float[len];
+                    if ((flags & 2) != 0) Array.Clear(x, 0, len); // it says: silence
+                    else Marshal.Copy(data, x, 0, len);
+                    sound.ReleaseBuffer(n);
+                    meter.Feed(x, (int)n, channels);
+                }
+                if (hr != 0) return false;
+                Say(meter.Line());
+                if (round % 40 == 0) { // headphones, plugged in or out
+                    IDevice d = Speakers(all, out now);
+                    if (d != null) Marshal.ReleaseComObject(d);
+                    if (now != id) return true;
+                }
+            }
+            client.Stop();
+            return true;
+        } finally {
+            if (f != IntPtr.Zero) Marshal.FreeCoTaskMem(f);
+            foreach (object o in new object[] { got, made, dev, all }) if (o != null) Marshal.ReleaseComObject(o);
+        }
+    }
+}
 }
 '@
 $script:musicReady = $false
+$script:listener = $null     # hears the song, for the touchpad's wave
 $script:coverKey = ''        # the picture last made into lines
 $script:coverLines = @('I 0000 0000 0000')   # those lines: none, to begin with
 $script:coverMissing = 0     # rounds a song has had no picture
@@ -1078,6 +1257,7 @@ function Initialize-Music {
         $in = [Windows.Storage.Streams.IInputStream, Windows.Storage.Streams, ContentType = WindowsRuntime]
         $script:asStream = [System.IO.WindowsRuntimeStreamExtensions].GetMethod('AsStreamForRead', [type[]]@($in))
         $script:musicReady = $true
+        $script:listener = New-Object Nexus.Listener
     } catch {
         Write-Verbose "music screen: $(Get-Reason $_)"
     }
@@ -6599,6 +6779,17 @@ function Send-Lines($lines) {
     }
     if ($script:relay) { $script:relay.Ports = [IO.Ports.SerialPort[]]@($open.Values) }
 
+    $own = @(@($lines) -cmatch $PAD_LINES)
+    if ($own.Count -and $padUsb -and $padUse) {
+        try {
+            $padUsb.Send(($own -join "`n") + "`n")
+            Write-Verbose "touchpad > $($own -join ' | ')"
+        } catch { Close-PadUsb $_ }
+    }
+    Send-Ble $lines
+}
+
+function Send-Ble($lines) {
     # To Bluetooth as well when both are there. The dongle listens to the
     # one that matches where its keys are going, and drops the other.
     if ($ble) {
@@ -6616,14 +6807,7 @@ function Send-Lines($lines) {
     }
 
     $own = @(@($lines) -cmatch $PAD_LINES)
-    if (-not $own.Count) { return }
-    if ($padUsb -and $padUse) {
-        try {
-            $padUsb.Send(($own -join "`n") + "`n")
-            Write-Verbose "touchpad > $($own -join ' | ')"
-        } catch { Close-PadUsb $_ }
-    }
-    if ($padBle) {
+    if ($own.Count -and $padBle) {
         try {
             Send-BleLines $padBle $own
             Write-Verbose "touchpad, bluetooth > $($own -join ' | ')"
@@ -6767,6 +6951,7 @@ try {
         if ($Buddy -and $script:persona) {
             Send-BuddyMirror (Get-BuddyLines $null $null @('', '', 0) -ChatOnly)
         }
+        if ($script:listener) { $script:listener.On = $false }
         Start-Sleep -Seconds 1
         continue
     }
@@ -6924,6 +7109,13 @@ try {
 
     Send-Lines $lines
 
+    # The wave's levels: straight from the listener's thread by USB.
+    if ($script:listener) {
+        $script:listener.Ports = [IO.Ports.SerialPort[]]@($open.Values)
+        $script:listener.Pad = if ($padUsb -and $padUse) { [Delegate]::CreateDelegate([Action[string]], $padUsb, 'Send') }
+        $script:listener.On = [bool]$playing -and (Test-AnyLink)
+    }
+
     if (-not (Test-AnyLink)) {
         # The dongle went away. Say so once, then wait for it to come back.
         Write-Output 'link lost; waiting for the dongle'
@@ -6947,15 +7139,23 @@ try {
                     ([DateTime]::UtcNow - $script:relay.HeardAt).TotalSeconds -lt 5) { 40 } else { 200 }
         $cover = $coverQueue.Count -and -not $voiceBle -and (Test-AnyLink)
         if ($cover) { $step = 50 }
+        # And the wave's, over Bluetooth: only this thread can write there.
+        $wave = $script:listener -and $playing -and ($ble -or $padBle) -and -not $voiceBle
+        if ($wave) { $step = [math]::Min($step, 80) }
         Start-Sleep -Milliseconds ([int][math]::Min($left, $step))
         if ($cover) {
             Send-Lines @(for ($i = 0; $i -lt $COVER_LINES -and $coverQueue.Count; $i++) { $coverQueue.Dequeue() })
+        }
+        if ($wave) {
+            $z = $script:listener.Take()
+            if ($z) { Send-Ble @($z) }
         }
     }
   }
 } finally {
     # The relay first, so nothing else writes to the ports while they close.
     if ($script:relay) { try { $script:relay.Close() } catch {} }
+    if ($script:listener) { $script:listener.Close() }
     # "I am going away", so the dongle shows dashes rather than numbers that
     # stopped being true the moment this stopped - and B 0 first, so the face
     # is Buddy's own again now rather than in a minute.

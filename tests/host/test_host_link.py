@@ -1222,7 +1222,7 @@ def companions():
            link, 'static void stale_work_fn(struct k_work *work)\n{'),
        'a companion that quits, or another host, takes its track with it; '
        'one that is only quiet gets it back with its next line')
-    ok("case 'O':\n\tcase 'I':\n\tcase 'J':\n\tcase 'Q':\n\tcase 'G':"
+    ok("case 'O':\n\tcase 'I':\n\tcase 'J':\n\tcase 'Z':\n\tcase 'Q':\n\tcase 'G':"
        "\n\tcase 'Y':\n\tcase 'H':\n\tcase 'U':" in parse,
        'the place in the track, the volume, the cover, the album, the free '
        'memory, the weather and how the PC is are for the touchpad alone')

@@ -336,6 +336,14 @@ seconds, the sharp one takes its place some 7 later, and neither moves while
 the pointer does. What is lost is asked for again. The picture goes to the
 dongle and nowhere else, and is never written to disk.
 
+The touchpad's music screen has a wave that moves with the song. While a
+track plays, the companion listens to what the PC plays, as a recording of the
+speakers would, and keeps three numbers of it, twenty times a second: how loud
+the low, middle and high notes are, each against its own loudest of late.
+Nothing is recorded or sent but those. The dongle passes them on only while
+the touchpad draws them, which it says with another input event, and never
+within 0.3 s of the pointer moving: a late one is dropped, not queued.
+
 ### A touchpad without the dongle
 
 A touchpad connected to the PC itself, by USB or as one of its own Bluetooth
@@ -380,6 +388,7 @@ firmware without breaking it.
 | `O 84 232 55` | Where the track is and how long, in seconds, and the PC's volume, 0-100. A length of `0`, or a volume of `255`, is not known. For a NEXUS Touchpad, as `I` and `J` are. |
 | `I 12AB FD0C B326` | The track's cover: its number, any but `0000`, then two colours from it as RGB565, one for the controls and one for behind them. All zeros: no cover. |
 | `J 00...` | A piece of that cover, after its `I`: which one, `00` to `D5`, then 48 bytes as base64, then the sum of the characters so far, in two hex digits. The pieces make 10,240 bytes of BC1, zeros after: 64 x 64 pixels, then 128 x 128. The first 43 alone are a cover too. Leave 50 ms after every three. |
+| `Z 30FF08` | How loud the PC's sound is right now: its low, middle and high notes, `00` to `FF` each, for the wave on a NEXUS Touchpad's music screen. Some twenty times a second while a track plays. |
 | `X` | The companion is quitting. Load and track read unknown again immediately; the clock and date keep counting. |
 
 With `CONFIG_NEXUS_BUDDY` five more letters drive [Buddy's face](buddy.md).
