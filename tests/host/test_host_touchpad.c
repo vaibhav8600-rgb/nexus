@@ -34,7 +34,9 @@ static int round_trip(const struct host_pad *h)
 		if (m.position == 0x20) {
 			CHECK((m.param1 & 1) == h->link);
 			CHECK(!(m.param1 & 2) == h->paused);
-			CHECK(m.param1 >> 8 == h->page && m.param2 == 0);
+			CHECK((m.param1 >> 8 & 0xFF) == h->page);
+			CHECK(m.param1 >> 16 == h->modes);
+			CHECK(m.param2 == h->mem_all);
 			continue;
 		}
 		if (m.position == 0x21) {
@@ -126,6 +128,22 @@ static void test_play(void)
 	CHECK(host_pad_play(&h, "84 232 55"));
 	CHECK(h.pos == 84 && h.len == 232 && h.volume == 55);
 	CHECK(host_pad_play(&h, "0 65535 255") && h.volume == 255);
+}
+
+static void test_modes(void)
+{
+	static const char *const bad[] = { "", "160", "160 ", "160 32", "65536 1",
+					   "160 1 2", "x 1", "160 -1" };
+	struct host_pad h = HOST_PAD_NOTHING;
+
+	CHECK(!h.mem_all && !h.modes);
+	CHECK(host_pad_modes(&h, "157 7") && h.mem_all == 157 && h.modes == 7);
+	CHECK(!host_pad_modes(&h, "157 7"));
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		CHECK(!host_pad_modes(&h, bad[i]));
+		CHECK(h.mem_all == 157 && h.modes == 7);
+	}
+	CHECK(host_pad_modes(&h, "0 0") && !h.mem_all && !h.modes);
 }
 
 static void test_health(void)
@@ -278,6 +296,8 @@ int main(void)
 	h.up = 99999999;
 	h.net = HOST_PAD_NO_NET;
 	h.disk = 48;
+	h.mem_all = 65535;
+	h.modes = 31;
 	host_pad_cut(h.name, sizeof(h.name), "DESKTOP-1234567890");
 	host_pad_cut(h.place, sizeof(h.place), "Abcdefghijklmnopq");
 	CHECK(strlen(h.place) == HOST_PAD_PLACE - 1);
@@ -322,6 +342,7 @@ int main(void)
 	test_play();
 	test_weather();
 	test_health();
+	test_modes();
 	test_cover();
 
 	puts("host touchpad: all passed");

@@ -44,7 +44,10 @@
  *                        HOST_PAD_WAVE, value 1, and 0 when it stops.
  *     position 0x20:     that was all of it. param1's first byte: bit 0 a
  *                        companion is linked, bit 1 playing. Its second:
- *                        the page, from 1, or 0 for none.
+ *                        the page, from 1, or 0 for none. Its third: the
+ *                        player's modes, as the companion's R line has them.
+ *                        param2: the memory there is, in tenths of a GB (0:
+ *                        not known).
  *
  * The cover is there twice, 64 x 64 pixels in 2 KB and then 128 x 128 in 8,
  * so there is something to show while the good one is on its way. It goes
@@ -103,7 +106,8 @@ struct host_pad {
 	uint16_t cover, accent, hue;
 	bool ready, fine; /* the small cover is here; the large one too */
 	uint8_t cpu, mem;
-	uint16_t mem_free;
+	uint16_t mem_free, mem_all;
+	uint8_t modes;
 	uint32_t day;
 	uint8_t out;
 	int8_t temp, high, low;
@@ -189,7 +193,8 @@ static inline bool host_pad_next(const struct host_pad *h, uint8_t *at,
 		return true;
 	case 0x20:
 		m->param1 = (h->link ? 1U : 0U) | (h->paused ? 0U : 2U) |
-			    (uint32_t)h->page << 8;
+			    (uint32_t)h->page << 8 | (uint32_t)h->modes << 16;
+		m->param2 = h->mem_all;
 		*at = HOST_PAD_DONE;
 		return true;
 	case HOST_PAD_DONE:
@@ -305,6 +310,22 @@ static inline void host_pad_health(struct host_pad *h, const char *val)
 	h->up = up;
 	h->disk = disk > 100U ? 255U : (uint8_t)disk;
 	h->net = net;
+}
+
+/* "R <memory there is, tenths of a GB> <the player's modes>". True if that is
+ * news; false, and nothing taken, if it is anything else. */
+static inline bool host_pad_modes(struct host_pad *h, const char *val)
+{
+	uint32_t all, modes;
+
+	if (!host_pad_number(&val, UINT16_MAX, &all) ||
+	    !host_pad_number(&val, 31, &modes) || *val ||
+	    (h->mem_all == all && h->modes == modes)) {
+		return false;
+	}
+	h->mem_all = (uint16_t)all;
+	h->modes = (uint8_t)modes;
+	return true;
 }
 
 /* @p n capital hex digits, or -1. */

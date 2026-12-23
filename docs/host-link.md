@@ -278,11 +278,14 @@ the third split peripheral, the dongle passes four things on to it
   the album, and the track's cover with two colours picked from it. Windows
   only: with the Python companion the screen shows title and artist in its
   own colours.
-- **Its dashboard**: the time and date, CPU load, memory used and free, the
+- **Its dashboard**: the time and date, CPU load, memory used and in all, the
   PC's name, how long it has been on, how full its disk is, its network's
   traffic, where the dongle's keys go, the track, and the weather. All but the
   time, the two loads and the track's title and artist are the Windows
-  companion's; the weather only once you name a place (below).
+  companion's; the weather only once you name a place (below). Its shuffle
+  and repeat keys come back as Ctrl+Alt+Shift+F23 and F24, which the Windows
+  companion listens for: Windows has no media keys for them. If another app
+  has taken one, that key stays dim.
 - **The page for the app in front.** Switch to VS Code and an open shortcut
   pad turns to Developer; switch to Spotify and it turns to Media. It turns
   once, when the app changes, so you can still swipe to another page. It
@@ -380,6 +383,7 @@ firmware without breaking it.
 | `A Miles Davis` | Its artist, the same way. |
 | `Q Kind of Blue` | Its album, the same way, sent before `P`. For a NEXUS Touchpad, as `G` and `Y` are. |
 | `G 66` | Memory free, in tenths of a GB. |
+| `R 157 7` | How much memory there is, in tenths of a GB (`0`: not known), and what the player lets be changed: the sum of `1` shuffle can be, `2` it is on, `4` repeat can be, and `8` it repeats everything or `16` the one song. For a NEXUS Touchpad, which dims what cannot be. |
 | `Y 27 31 19 2 London` | The weather: the temperature, the day's high and low in degrees C, the sky (`1` clear, `2` partly cloudy, `3` cloud, `4` fog, `5` rain, `6` snow, `7` storm; 8 more at night), and the place, 15 characters at most. `Y` alone: none. |
 | `H STUDIO-PC` | The computer's name, 15 characters at most. For a NEXUS Touchpad, as `U` is. |
 | `U 744 48 2` | How the computer is: minutes since it started, how full its disk is, 0-100, and its network's traffic, both ways, in tenths of a KB/s. `0`, `255` and `16777215` are not known. |

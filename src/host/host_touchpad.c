@@ -249,6 +249,9 @@ void host_touchpad_line(char key, const char *val)
 	case 'G':
 		g_pad.mem_free = host_pad_alone(val, UINT16_MAX, 0);
 		break;
+	case 'R':
+		news |= host_pad_modes(&g_pad, val);
+		break;
 	case 'Y':
 		news |= host_pad_weather(&g_pad, val);
 		break;

@@ -83,7 +83,7 @@ $BLE_RX = [guid]'40064c5a-dc78-4b9e-b148-9e13bcbd7708'
 # same lines: over Bluetooth in a service like it, over USB in HID reports.
 $PAD_SERVICE = [guid]'438c3e23-d558-48e9-b52f-12f300a5c396'
 $PAD_RX = [guid]'cefe3bba-4361-425e-932e-6637fb5069f7'
-$PAD_LINES = '^[TDCMGUONAQHPYIJWXZ]( |$)'   # all but Buddy's: it has no face to move
+$PAD_LINES = '^[TDCMGRUONAQHPYIJWXZ]( |$)'   # all but Buddy's: it has no face to move
 $BLE_CHUNK = 20         # what every Bluetooth link carries in one write
 $BLE_RESCAN = 10        # seconds between looks for the dongle over Bluetooth
 
@@ -148,6 +148,10 @@ $TALK_KEYS = 'Ctrl+Alt+Shift+N'
 # of Z, the left hand, free while the right one selects with the mouse).
 $DICTATE_VK = 0x44
 $DICTATE_KEYS = 'Ctrl+Alt+Shift+D'
+# A NEXUS Touchpad's shuffle and repeat keys: Windows has no media keys for
+# them, so it sends Ctrl+Alt+Shift+F23 and F24, which no keyboard has.
+$SHUFFLE_VK = 0x86
+$REPEAT_VK = 0x87
 $EXPLAIN_VK = 0x45
 $EXPLAIN_KEYS = 'Ctrl+Alt+Shift+E'
 
@@ -788,8 +792,49 @@ function Get-Position($line, $playing, $now = [DateTimeOffset]::Now) {
     @([int][math]::Floor([math]::Max(0, [math]::Min($at, $len))), [int]$len)
 }
 
+# Shuffle and repeat: the keys heard, and how often each was pressed since the
+# player was last told.
+$script:modeKeys = @{}
+$script:modeAsk = @{ shuffle = 0; repeat = 0 }
+
+function Receive-ModeKeys {
+    <#  True once a key was pressed that Get-NowPlaying has to act on. #>
+    foreach ($k in @($script:modeKeys.Keys)) { $script:modeAsk[$k] += $script:modeKeys[$k].Take() }
+    [bool]($script:modeAsk.shuffle + $script:modeAsk.repeat)
+}
+
+function Set-PlayerModes($session, $ask) {
+    <#  What was asked for, then how the player is: the R line's second number.
+        Only what the player itself lets be changed, and with a key to ask. #>
+    $i = $session.GetPlaybackInfo()
+    $order = @('None', 'List', 'Track')
+    # A player that does not say how it repeats does not.
+    $at = { [math]::Max(0, [array]::IndexOf($order, "$($i.AutoRepeatMode)")) }
+    $told = $false
+    if ($ask.shuffle % 2 -and $i.Controls.IsShuffleEnabled) {
+        $told = Wait-WinRt ($session.TryChangeShuffleActiveAsync(-not $i.IsShuffleActive)) ([bool])
+    }
+    if ($ask.repeat % 3 -and $i.Controls.IsRepeatEnabled) {
+        $next = $order[((& $at) + $ask.repeat) % 3]
+        $told = Wait-WinRt ($session.TryChangeAutoRepeatModeAsync([Windows.Media.MediaPlaybackAutoRepeatMode]$next)) ([bool])
+    }
+    if ($told) {
+        Start-Sleep -Milliseconds 120   # the player tells Windows in its own time
+        $i = $session.GetPlaybackInfo()
+    }
+    $m = 0
+    if ($script:modeKeys.shuffle -and $i.Controls.IsShuffleEnabled) { $m += 1 + 2 * [int][bool]$i.IsShuffleActive }
+    if ($script:modeKeys.repeat -and $i.Controls.IsRepeatEnabled) {
+        $m += 4 + 8 * (& $at)
+    }
+    $m
+}
+
 function Get-NowPlaying {
     $script:npAt = @(0, 0)
+    $script:npModes = 0
+    $ask = $script:modeAsk   # taken here: with no player it is for nobody
+    $script:modeAsk = @{ shuffle = 0; repeat = 0 }
     $script:npAlbum = ''
     $script:npThumb = $null
     if (-not $script:npReady) { return @('', '', 0) }
@@ -837,6 +882,7 @@ function Get-NowPlaying {
         # In letters the panel has not: still a song, not nothing.
         if ($title -and -not $shown) { $shown = 'Playing' }
         try { $script:npAt = Get-Position $session.GetTimelineProperties() $playing } catch {}
+        try { $script:npModes = Set-PlayerModes $session $ask } catch { Write-Verbose "shuffle and repeat: $(Get-Reason $_)" }
         return @($shown, (ConvertTo-Panel $artist), $playing)
     } catch {
         # A session can vanish between listing it and asking about it.
@@ -6723,6 +6769,14 @@ $coverQueue = New-Object System.Collections.Queue
 $healthAt = [datetime]::MinValue
 $weatherAt = [datetime]::MinValue
 $lastWeather = ''
+$lastModes = ''
+if ($script:npReady -and ('NexusVoice.HotKey' -as [type])) {
+    foreach ($k in @(@('shuffle', $SHUFFLE_VK), @('repeat', $REPEAT_VK))) {
+        $h = New-Object NexusVoice.HotKey($TALK_MODS, $k[1])
+        if ($h.Ok) { $script:modeKeys[$k[0]] = $h }
+        else { Write-Verbose "$($k[0]): another app has its key" }
+    }
+}
 Initialize-AppPage
 Initialize-Music
 Initialize-Pad
@@ -7047,6 +7101,12 @@ try {
         $lastNpAt = Get-Date
         $lastPage = $null   # and the page with it
     }
+    # How much memory there is, and shuffle and repeat.
+    $all = if ($script:memInfo) { [int][math]::Round($script:memInfo.TotalPhysicalMemory / 1GB * 10) } else { 0 }
+    if ($npDue -or "$all $script:npModes" -ne $lastModes) {
+        $lines.Add("R $all $script:npModes")
+        $lastModes = "$all $script:npModes"
+    }
     # The weather, for the touchpad's dashboard: only for a city its owner
     # has set, and read on a thread of its own.
     if (('NexusVoice.Weather' -as [type]) -and [NexusVoice.Weather]::City) {
@@ -7134,7 +7194,8 @@ try {
             $nextBle = (Get-Date).AddSeconds($BLE_RESCAN)
         }
         $left = ($until - (Get-Date)).TotalMilliseconds
-        if ($left -le 0) { break }
+        # Or shuffle or repeat was pressed: the next round does it.
+        if ($left -le 0 -or (Receive-ModeKeys)) { break }
         $step = if ($ble -and $script:relay -and
                     ([DateTime]::UtcNow - $script:relay.HeardAt).TotalSeconds -lt 5) { 40 } else { 200 }
         $cover = $coverQueue.Count -and -not $voiceBle -and (Test-AnyLink)
@@ -7156,6 +7217,7 @@ try {
     # The relay first, so nothing else writes to the ports while they close.
     if ($script:relay) { try { $script:relay.Close() } catch {} }
     if ($script:listener) { $script:listener.Close() }
+    foreach ($k in $script:modeKeys.Values) { $k.Close() }
     # "I am going away", so the dongle shows dashes rather than numbers that
     # stopped being true the moment this stopped - and B 0 first, so the face
     # is Buddy's own again now rather than in a minute.
